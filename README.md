@@ -1,0 +1,38 @@
+# MediBuddy WhatsApp gateway — local development
+
+Docker Compose runs the recorder on your machine. It goes through one Supabase API for PostgreSQL and private media, locally or in a hosted Supabase project. Starting the stack does not connect to WhatsApp, deploy anything, or send messages.
+
+## Run locally
+
+1. In this directory, copy `.env.example` to `.env` **only if `.env` does not already exist**. Set `ADMIN_PASSWORD` (16+ characters; don't paste it in chat). For the bundled dev database, use `SUPABASE_URL=http://supabase:54321` and `SUPABASE_SECRET_KEY=sb_secret_local_development_only`. Use `PORT=3100` if the earlier recorder still occupies port 3000.
+2. Run `docker compose up --build --wait` and open `http://127.0.0.1:3100` (or the port you set). Sign in as `admin` with `ADMIN_PASSWORD`. Use a spare test number; linking and reconnecting are manual.
+3. `docker compose down` stops the stack and keeps the database, private media and saved link. Don't add `-v` unless you intentionally want to delete all three. The dev volumes start empty and do not import the previous database or existing host `.wa-auth/`.
+
+To run the bundled stack without replacing personal Supabase values you may already have in `.env`, use these one-command overrides:
+
+```sh
+PORT=3100 SUPABASE_URL=http://supabase:54321 SUPABASE_SECRET_KEY=sb_secret_local_development_only docker compose up --build --wait
+```
+
+The local API, PostgREST and database have no published ports. The fixture is not a full Supabase stack and its fixed credentials must never be used in deployment. It applies both repo SQL migrations to new volumes and supports only the database routes and private `wa-media` object operations needed here. To inspect local rows: `docker compose exec db psql -U postgres -d wa_dev`. Don't run two recorders against the same WhatsApp link.
+
+## Use a Supabase project instead
+
+In **`.env` in this directory**, set `SUPABASE_URL` to `https://<project-ref>.supabase.co` and `SUPABASE_SECRET_KEY` to the backend `sb_secret_…` key from **Settings → API Keys**. Keep that key server-side; a publishable key, legacy JWT, or database password won't work as the app key.
+
+### Apply the gateway schema once
+
+1. Open **Connect → Session pooler** in the **same** Supabase project. Set `SUPABASE_DB_URL` in the root `.env` to that PostgreSQL connection URI with its database password. Use `sslmode=require` (the runner's default); URL-encode reserved characters in the password. You can single-quote the full value in `.env` so Compose treats `$` literally. Never share the URI in chat. The app's HTTPS URL and API secret cannot run these SQL migrations.
+2. From the workspace, run:
+
+   ```sh
+   docker compose run --rm migrate
+   ```
+
+   This applies [the baseline](supabase/migrations/20261216000400_wa_gateway_baseline.sql) and [the private media migration](supabase/migrations/20261216000500_wa_private_media.sql) together to a fresh gateway schema. If any gateway table, view, or the `wa-media` bucket already exists, it stops without modifying it. If a migration fails, neither is applied. Only the one-off migration container receives the Postgres URI. Normal `docker compose up` does not run it, and the local Docker database is initialized separately. Prefer not to keep the Postgres URI in `.env` after the one-off command; the recorder only needs the two API values.
+
+Before you link for hosted storage, confirm you're authorized to store the number's conversations in that project, including work or customer messages. Both local and hosted capture automatically import the DM and group history WhatsApp sends when you link or reconnect, along with new messages. WhatsApp decides how far back to go and may not resend an initial history snapshot on a saved link. You can request more history for a chat that already has a stored message; a complete archive is not guaranteed. Replayed messages are deduplicated by chat and message ID. Hosted capture does not copy the group/contact directory, and no rows are copied from the old local database. The app uses the same REST and private Storage requests as it does in Docker. Photos, voice notes and documents up to 10 MiB are supported; view-once media, videos, and stickers are excluded. Objects are private, with no public links. Database/attachment write failures appear in the admin status; there's no durable retry queue.
+
+## Tests
+
+`npm ci && npm test` uses synthetic events and runs without Supabase credentials or a WhatsApp link. Node.js 22 or later is required to run tests outside Docker.

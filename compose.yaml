@@ -1,0 +1,97 @@
+services:
+  recorder:
+    image: mb-wa-gateway:local-dev
+    build: .
+    init: true
+    ports:
+      - '127.0.0.1:${PORT:-3100}:3000'
+    environment:
+      PORT: '3000'
+      ADMIN_HTTP_PORT: ${PORT:-3100}
+      BIND_HOST: 0.0.0.0
+      WA_AUTH_DIR: /data/wa-auth
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
+    volumes:
+      - wa-auth:/data
+    networks: [default, local-api]
+    depends_on:
+      supabase:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'node', '-e', 'fetch("http://127.0.0.1:3000/").then(r=>{if(r.status!==401)process.exit(1)}).catch(()=>process.exit(1))']
+      interval: 3s
+      timeout: 3s
+      retries: 12
+
+  supabase:
+    image: mb-wa-gateway-supabase-fixture:local-dev
+    build:
+      context: .
+      target: local-fixture
+    init: true
+    environment:
+      # Scoped to the Docker network. Never use the fixed fixture keys in a deployment.
+      LOCAL_API_KEY: sb_secret_local_development_only
+      LOCAL_REST_SIGNING_KEY: local-only-postgrest-signing-key-not-for-deployment
+    volumes:
+      - private-media:/data
+    networks: [local-api, local-db]
+    depends_on:
+      rest:
+        condition: service_started
+    healthcheck:
+      test: ['CMD', 'node', '-e', 'fetch("http://127.0.0.1:54321/health").then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))']
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  rest:
+    image: postgrest/postgrest:v14.5
+    environment:
+      PGRST_DB_URI: postgres://authenticator:local-dev-only@db:5432/wa_dev
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: local-only-postgrest-signing-key-not-for-deployment
+    networks: [local-db]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: wa_dev
+      POSTGRES_PASSWORD: local-postgres-dev-only
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./docker/init.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
+      - ./supabase/migrations/20261216000400_wa_gateway_baseline.sql:/docker-entrypoint-initdb.d/02-gateway.sql:ro
+      - ./supabase/migrations/20261216000500_wa_private_media.sql:/docker-entrypoint-initdb.d/03-private-media.sql:ro
+    networks: [local-db]
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'wa_dev']
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    image: postgres:16-alpine
+    profiles: [manual]
+    entrypoint: ['/bin/sh', '/run/migrate.sh']
+    environment:
+      SUPABASE_DB_URL: ${SUPABASE_DB_URL:-}
+    volumes:
+      - ./docker/migrate.sh:/run/migrate.sh:ro
+      - ./supabase/migrations:/migrations:ro
+
+networks:
+  local-api:
+    internal: true
+  local-db:
+    internal: true
+volumes:
+  database:
+  private-media:
+  wa-auth:

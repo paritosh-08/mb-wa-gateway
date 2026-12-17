@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MediBuddy WhatsApp test recorder</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+  body { max-width: 43rem; margin: 2.5rem auto; padding: 0 1rem; }
+  section { padding: 1rem 1.15rem; margin: 1.4rem 0; border: 1px solid GrayText; border-radius: .6rem; }
+  h2 { margin-top: 0; font-size: 1.25rem; }
+  input, select, button { font: inherit; padding: .3rem .5rem; margin: .3rem 0; }
+  #test { margin-right: .4rem; } label, output { display: block; }
+  img { max-width: min(260px, 100%); }
+  #result, #error { color: CanvasText; font-weight: 650; }
+</style>
+<h1>WhatsApp test recorder</h1>
+<p id="scope">Use a spare number with a test group and a test DM only. Linking can copy all available text from that number’s chats to the configured test database. This gateway never sends chat messages.</p>
+<p id="state" aria-live="polite">Loading status…</p>
+<section aria-labelledby="pairing">
+  <h2 id="pairing">1. Link a test number</h2>
+  <label><input type="checkbox" id="test"> <span id="consent">I’m using a spare number and test chats only.</span></label>
+  <label for="mode">Method</label>
+  <select id="mode"><option value="qr">QR</option><option value="code">Pairing code</option><option value="resume">Reconnect saved link</option></select>
+  <label id="phone-label" for="phone" hidden>Phone number with country code</label>
+  <input id="phone" inputmode="numeric" autocomplete="off" hidden>
+  <div><button id="link" disabled>Start linking</button> <button id="unlink">Unlink or stop</button></div>
+  <img id="qr" alt="Scan with WhatsApp Linked Devices" hidden>
+  <output id="code"></output>
+</section>
+<section id="history-section" aria-labelledby="history">
+  <h2 id="history">2. Optionally fetch older text</h2>
+  <p>To ask WhatsApp for messages older than the automatic sync provided, enter a chat ID from the stored rows. WhatsApp may return some older messages, not a complete archive.</p>
+  <label for="chat">Chat ID</label><input id="chat" autocomplete="off"> <button id="older">Request older text</button>
+</section>
+<p id="result" role="status"></p><p id="error" role="status"></p>
+<script>
+const e = id => document.getElementById(id);
+let previouslyReady = false;
+let qrFetch = 0;
+let refreshing = false;
+let hosted;
+const syncMode = () => { e('phone-label').hidden = e('phone').hidden = e('mode').value !== 'code'; };
+e('mode').addEventListener('change', syncMode);
+async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    const response = await fetch('/status');
+    if (!response.ok) throw new Error();
+    const s = await response.json();
+    if (hosted !== s.hosted) e('test').checked = false;
+    hosted = s.hosted;
+    e('scope').textContent = s.hosted ? 'This stores new DMs and group messages plus any history WhatsApp provides in the configured Supabase project. History sync starts automatically when you link or reconnect, but WhatsApp may not send all history. No directory sync or replies.' : 'Local mode: link only a spare number with test chats. History WhatsApp provides on linking or reconnect is imported automatically. No replies.';
+    e('pairing').textContent = s.hosted ? 'Link WhatsApp for cloud capture' : '1. Link a test number';
+    e('consent').textContent = s.hosted ? 'I’m authorized to store new and available past messages from all DMs and groups on this number in this project.' : 'I’m using a spare number and test chats only.';
+    e('link').disabled = false;
+    e('state').textContent = `Status: ${s.connection} · history batches received: ${s.historyBatches} · write failures: ${s.writeFailures} · group sync failures: ${s.groupSyncFailures} · DM name sync failures: ${s.dmSyncFailures} · media failures: ${s.mediaFailures}`;
+    e('error').textContent = s.lastError ?? '';
+    e('code').textContent = s.code ? `Pairing code: ${s.code}` : '';
+    if (s.qrReady && (!previouslyReady || Date.now() - qrFetch > 8_000)) {
+      qrFetch = Date.now();
+      e('qr').src = `/qr.png`;
+    } else if (!s.qrReady && previouslyReady) e('qr').removeAttribute('src');
+    e('qr').hidden = !s.qrReady;
+    previouslyReady = s.qrReady;
+  } catch { e('state').textContent = 'Could not read gateway status.'; }
+  finally { refreshing = false; }
+}
+async function action(button, path, body, success) {
+  button.disabled = true;
+  e('result').textContent = '';
+  try {
+    const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await response.json();
+    e('result').textContent = response.ok ? success : data.error;
+  } catch { e('result').textContent = 'The request did not complete.'; }
+  finally { button.disabled = false; refresh(); }
+}
+e('link').addEventListener('click', () => action(e('link'), '/link', { mode: e('mode').value, phone: e('phone').value.trim(), [hosted ? 'cloudCapture' : 'testOnly']: e('test').checked }, 'Link requested. Follow the status above.'));
+e('unlink').addEventListener('click', () => action(e('unlink'), '/unlink', {}, 'Stopped and cleared local linking data.'));
+e('older').addEventListener('click', () => action(e('older'), '/older', { chatId: e('chat').value.trim() }, 'Older history requested. Any text returned will be recorded.'));
+syncMode(); refresh(); setInterval(refresh, 2_000);
+</script>
