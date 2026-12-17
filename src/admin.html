@@ -50,7 +50,7 @@ async function refresh() {
     const s = await response.json();
     if (hosted !== s.hosted) e('test').checked = false;
     hosted = s.hosted;
-    e('scope').textContent = s.hosted ? 'This stores new DMs and group messages plus any history WhatsApp provides in the configured Supabase project. History sync starts automatically when you link or reconnect, but WhatsApp may not send all history. No directory sync or replies.' : 'Local mode: link only a spare number with test chats. History WhatsApp provides on linking or reconnect is imported automatically. No replies.';
+    e('scope').textContent = s.hosted ? 'This stores new DMs and group messages plus any history WhatsApp provides in the configured Supabase project. History sync starts automatically when you link or reconnect, but WhatsApp may not send all history. Titles and display names are saved only for recorded chats when available. No directory sync or replies.' : 'Local mode: link only a spare number with test chats. History WhatsApp provides on linking or reconnect is imported automatically. No replies.';
     e('pairing').textContent = s.hosted ? 'Link WhatsApp for cloud capture' : '1. Link a test number';
     e('consent').textContent = s.hosted ? 'I’m authorized to store new and available past messages from all DMs and groups on this number in this project.' : 'I’m using a spare number and test chats only.';
     e('link').disabled = false;

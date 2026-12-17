@@ -71,7 +71,7 @@ export function makeRecorder({ makeSocket, store, log = console.error, hosted = 
       writes = written;
     }
     if (jobs.length) queueMedia(session, socket, jobs, written, state);
-    if (hosted) return; // Do not copy the group/contact directory to a hosted database.
+    session.groups.observeMessages(rows, written);
     session.dms.observe(dmMetadata({
       chats: event.chats, contacts: event.contacts, mappings: event.lidPnMappings,
       messages: event.messages, rows, historical: source !== 'live',
@@ -92,25 +92,23 @@ export function makeRecorder({ makeSocket, store, log = console.error, hosted = 
     }
     socket.on('messages.upsert', event => capture(session, socket, event, event.type === 'notify' && !event.requestId ? 'live' : 'history'));
     socket.on('messaging-history.set', event => capture(session, socket, event, socket.isOnDemand(event) ? 'on_demand' : 'history'));
-    if (!hosted) {
-      const status = state;
-      const active = () => current === session && session.socket === socket;
-      const groups = makeGroupSync({ socket, store, active, onFailure: () => {
-        status.groupSyncFailures++;
-        log('Could not sync WhatsApp group metadata.');
-      } });
-      const dms = makeDmSync({ store, active, onFailure: () => {
-        status.dmSyncFailures++;
-        log('Could not sync WhatsApp DM display names.');
-      } });
-      session.groups = groups;
-      session.dms = dms;
-      socket.on('groups.upsert', event => groups.added(event));
-      socket.on('groups.update', event => groups.updated(event));
-      for (const event of ['chats.upsert', 'chats.update']) socket.on(event, chats => dms.observe(dmMetadata({ chats })));
-      for (const event of ['contacts.upsert', 'contacts.update']) socket.on(event, contacts => dms.observe(dmMetadata({ contacts })));
-      socket.on('lid-mapping.update', mapping => dms.observe(dmMetadata({ mappings: [mapping] })));
-    }
+    const status = state;
+    const active = () => current === session && session.socket === socket;
+    const groups = makeGroupSync({ socket, store, active, recordedOnly: hosted, onFailure: () => {
+      status.groupSyncFailures++;
+      log('Could not sync WhatsApp group metadata.');
+    } });
+    const dms = makeDmSync({ store, active, onFailure: () => {
+      status.dmSyncFailures++;
+      log('Could not sync WhatsApp DM display names.');
+    } });
+    session.groups = groups;
+    session.dms = dms;
+    socket.on('groups.upsert', event => groups.added(event));
+    socket.on('groups.update', event => groups.updated(event));
+    for (const event of ['chats.upsert', 'chats.update']) socket.on(event, chats => dms.observe(dmMetadata({ chats })));
+    for (const event of ['contacts.upsert', 'contacts.update']) socket.on(event, contacts => dms.observe(dmMetadata({ contacts })));
+    socket.on('lid-mapping.update', mapping => dms.observe(dmMetadata({ mappings: [mapping] })));
     socket.on('connection.update', update => {
       if (session.socket !== socket || current !== session) return;
       if (update.connection === 'open') {

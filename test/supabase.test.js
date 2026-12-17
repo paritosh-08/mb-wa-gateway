@@ -67,6 +67,7 @@ test('hosted recorder imports history automatically, dedupes replay, and stores 
     },
     isOnDemand: event => Boolean(event.peerDataRequestSessionId),
     listGroups: () => assert.fail('group directory not read'),
+    groupMetadata: async () => null,
     fetchHistory: (...args) => order.push(['fetchHistory', ...args]),
   };
   const store = {
@@ -75,9 +76,9 @@ test('hosted recorder imports history automatically, dedupes replay, and stores 
     },
     mediaStatus: async row => rows.get(row.message_id)?.media_status,
     oldest: async () => rows.get('dm-history'),
-    listRecordedDms: () => assert.fail('DM directory not read'),
-    writeDmNames: () => assert.fail('DM directory not written'),
-    writeGroups: () => assert.fail('group directory not written'),
+    listRecordedDms: async () => [],
+    writeDmNames: async () => {},
+    writeGroups: async () => {},
     uploadMedia: async (path, mime, bytes) => { order.push('upload'); assert.match(path, /^[0-9a-f]{64}$/); assert.equal(mime, 'image/jpeg'); assert.equal(bytes.toString(), 'fixture bytes'); },
     markMedia: async (row, patch) => Object.assign(rows.get(row.message_id), patch),
   };
@@ -110,6 +111,8 @@ test('hosted recorder imports history automatically, dedupes replay, and stores 
   assert.equal(rows.get('failed').text, '');
   assert.equal(rows.get('file').text, 'Attachment caption');
   assert.equal(recorder.status().mediaFailures, 1);
+  assert.equal(recorder.status().groupSyncFailures, 0);
+  assert.equal(recorder.status().dmSyncFailures, 0);
   assert.equal(recorder.status().historyBatches, 3);
   await recorder.older({ chatId: dm });
   assert.deepEqual(order.at(-1), ['fetchHistory', 50, { id: 'dm-history', remoteJid: dm, fromMe: false }, oldest * 1_000]);
@@ -125,6 +128,7 @@ test('hosted linking checks authorization before making a socket and receives hi
   let attempts = 0;
   const sockets = {
     on: (name, fn) => events.on(name, fn), connect: async () => {}, close: async () => {}, flushAuth: async () => {}, registered: () => false,
+    groupMetadata: async () => null,
     isOnDemand: () => false,
   };
   const recorder = makeRecorder({

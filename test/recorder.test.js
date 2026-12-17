@@ -241,6 +241,93 @@ test('records participating and joined groups, and a rename or description remov
   await recorder.close();
 });
 
+test('hosted labels are restricted to recorded chats and group lookups are per ID', async () => {
+  const otherGroup = '3000@g.us';
+  const failedGroup = '4000@g.us';
+  const otherDm = '5000@lid';
+  const failedDm = '6000@lid';
+  const existingDm = '7000@lid';
+  const alias = '7100@s.whatsapp.net';
+  const queried = [];
+  let listed = false;
+  const wa = fakeWhatsApp({ registered: true,
+    listGroups: async () => { listed = true; throw new Error('Unexpected group list'); },
+    groupMetadata: async id => {
+      queried.push(id);
+      return { id, subject: 'Stored title', desc: 'Discard description', participants: [{ id: 'discard' }], inviteCode: 'discard' };
+    },
+  });
+  const store = fakeStore();
+  const names = new Map();
+  const groups = new Map();
+  const saves = store.writeRows;
+  store.writeRows = async rows => {
+    if (rows.some(row => row.chat_id === failedGroup || row.chat_id === failedDm)) throw new Error('Fixture DB failure');
+    await saves(rows);
+  };
+  store.listRecordedDms = async after => after ? [] : [{ chat_id: existingDm, name_source: null, display_name: null }];
+  store.writeGroups = async values => { for (const value of values) groups.set(value.chat_id, value); };
+  store.writeDmNames = async values => { for (const value of values) names.set(value.chat_id, value.display_name); };
+  const recorder = makeRecorder({ makeSocket: wa.makeSocket, store, hosted: true, log: () => {} });
+  await recorder.link({ mode: 'resume', cloudCapture: true });
+  const socket = wa.sockets[0];
+  socket.emit('connection.update', { connection: 'open' });
+  socket.emit('groups.upsert', [{ id: GROUP, subject: 'Not yet recorded' }, { id: otherGroup, subject: 'Unrelated' }]);
+  socket.emit('contacts.upsert', [{ id: otherDm, name: 'Unrecorded contact' }]);
+  await recorder.drain();
+  assert.equal(listed, false);
+  assert.deepEqual([...groups], []);
+  assert.deepEqual([...names], []);
+  assert.deepEqual(queried, []);
+
+  const outgoing = msg('outgoing', DM);
+  outgoing.key.fromMe = true;
+  outgoing.pushName = 'Owner name';
+  socket.emit('messages.upsert', { type: 'notify', messages: [outgoing] });
+  socket.emit('messages.upsert', { type: 'notify', messages: [msg('failed-g', failedGroup), msg('failed-d', failedDm)] });
+  socket.emit('messaging-history.set', {
+    messages: [msg('recorded', GROUP)],
+    chats: [{id: otherDm, name: 'Unrelated history contact'}],
+    contacts: [{id: alias, name: 'Existing chat name', lid: existingDm}],
+  });
+  await recorder.drain();
+  assert.deepEqual(queried, [GROUP]);
+  assert.deepEqual([...names], [[existingDm, 'Existing chat name']]);
+  assert.equal(recorder.status().writeFailures, 1);
+  assert.equal(groups.size, 1);
+  assert.equal(groups.get(GROUP).name, 'Stored title');
+  assert.equal(groups.get(GROUP).description, null);
+  assert.deepEqual(Object.keys(groups.get(GROUP)).sort(), ['chat_id', 'description', 'name', 'updated_at']);
+
+  socket.emit('groups.update', [{ id: GROUP, subject: 'Renamed title', desc: 'Discard again' }, { id: otherGroup, subject: 'Unrelated rename' }, { id: failedGroup, subject: 'Not stored' }]);
+  socket.emit('contacts.update', [{ id: DM, name: 'Recorded DM name' }, { id: failedDm, name: 'Not stored' }, { id: otherDm, name: 'Unrelated rename' }]);
+  socket.emit('messages.upsert', { type: 'notify', messages: [msg('duplicate', GROUP)] });
+  await recorder.drain();
+  assert.equal(groups.size, 1);
+  assert.equal(groups.get(GROUP).name, 'Renamed title');
+  assert.deepEqual([...names], [[existingDm, 'Existing chat name'], [DM, 'Recorded DM name']]);
+  assert.deepEqual(queried, [GROUP]);
+  assert.equal(recorder.status().groupSyncFailures, 0);
+  assert.equal(recorder.status().dmSyncFailures, 0);
+  await recorder.close();
+});
+
+test('hosted group metadata errors do not block message writes or re-fetch on every message', async () => {
+  const store = fakeStore();
+  let queries = 0;
+  const wa = fakeWhatsApp({ registered: true, groupMetadata: async () => { queries++; throw new Error('Fixture metadata failure'); } });
+  const recorder = makeRecorder({ makeSocket: wa.makeSocket, store, hosted: true, log: () => {} });
+  await recorder.link({ mode: 'resume', cloudCapture: true });
+  const socket = wa.sockets[0];
+  socket.emit('connection.update', { connection: 'open' });
+  for (const id of ['one','two','three']) socket.emit('messages.upsert', { type: 'notify', messages: [msg(id, GROUP)] });
+  await recorder.drain();
+  assert.equal(store.rows.size, 3);
+  assert.equal(queries, 1);
+  assert.equal(recorder.status().groupSyncFailures, 1);
+  await recorder.close();
+});
+
 test('group metadata failures are counted without interrupting text capture', async () => {
   const wa = fakeWhatsApp({ registered: true, listGroups: async () => { throw new Error('fixture failure'); } });
   const store = fakeStore();
