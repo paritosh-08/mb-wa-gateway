@@ -70,7 +70,7 @@ Counters are for the recorder session, not durable monitoring history. Status do
 | Field | Type | Requirement |
 | --- | --- | --- |
 | `mode` | string | Required. `code` pairs a new device; `resume` reconnects a saved link. |
-| `phone` | string | Required for `code`, not allowed for `resume`. Supply 8 to 15 international digits, starting with 1 to 9, without `+` or separators. |
+| `phone` | string | Required for `code`, not allowed for `resume`. Include the country code (for example, `91` for India). Use 8 to 15 digits, starting with 1 to 9, without `+` or separators. |
 | `cloudCapture` | boolean | Must be `true` with hosted Supabase. This confirms authorization to store available past and new DM and group messages to that project. |
 | `testOnly` | boolean | Must be `true` with the local storage fixture. This confirms a spare test number. |
 
@@ -92,15 +92,15 @@ Send `{"chatId":"15550123456@s.whatsapp.net"}` with the exact `chat_id` of a pre
 
 These routes return `404 not_found` when relay is not configured. Set `RELAY_MCP_URL` and `RELAY_DATA_ENCRYPTION_KEY` at deployment and apply the [relay migration](mcp-dm-relay.md#set-up-the-gateway-once) first. There is no setup endpoint or per-request MCP URL. See the [DM relay guide](mcp-dm-relay.md) for service-account preparation, private bot requirements, and what crosses the relay.
 
-For relay requests, `account` and `peer` are distinct phone numbers, not WhatsApp chat IDs. Each is a string of 8 to 15 international digits, starting with 1 to 9, with an optional leading `+` and no separators. The response always includes the leading `+`. A registration in a list or in a successful enable or rotation response has these fields:
+For relay requests, `account` and `peer` are distinct phone numbers, not WhatsApp chat IDs. Include the country code for each number (for example, `91` for India). Use 8 to 15 digits, starting with 1 to 9, with an optional leading `+` and no separators. The response always includes the leading `+`. A registration in a list or in a successful enable or rotation response has these fields:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `account` | string | Linked WhatsApp account's international phone number. |
-| `peer` | string | The other person's international phone number. |
+| `account` | string | Phone number of the linked WhatsApp account, including its country code. |
+| `peer` | string | The other person's phone number, including its country code. |
 | `botId` | UUID string | The existing private, roomless PromptQL bot assigned to this DM. |
 | `serviceAccountId` | UUID string | The PromptQL service account assigned to this DM. |
-| `tokenFingerprint` | string | A non-secret fingerprint of the stored PAT, consisting of 12 lowercase hex characters. |
+| `tokenFingerprint` | string | A 12-character lowercase hex fingerprint of the stored MCP-scoped service account PAT. It helps identify which token is stored after rotation and cannot be used to authenticate. |
 | `enabledAt` | integer | Unix time in milliseconds when this registration was created. Rotation does not change it. |
 
 Responses never include `mcpToken`, encrypted credentials, or internal WhatsApp addresses.
