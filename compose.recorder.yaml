@@ -13,7 +13,7 @@ services:
       ADMIN_HTTP_PORT: ${PORT:-3100}
       BIND_HOST: 0.0.0.0
       WA_AUTH_DIR: /data/wa-auth
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      API_ACCESS_TOKEN: ${API_ACCESS_TOKEN:-}
       SUPABASE_URL: ${SUPABASE_URL:-}
       SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
     volumes:

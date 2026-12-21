@@ -5,7 +5,6 @@ import type { ControlFailure } from './control.ts';
 import type { Logger } from './boundary.ts';
 import type { Recorder } from './recorder.ts';
 
-const secret = z.string().min(16);
 const bearerToken = z.string().min(32).max(256).regex(/^[A-Za-z0-9_-]+$/);
 const emptyBody = z.strictObject({});
 const prefix = '/api/v1';
@@ -21,10 +20,7 @@ const controlStatus: Record<ControlFailure, number> = {
 };
 
 type Control = Pick<Recorder, 'status' | 'link' | 'unlink' | 'older'>;
-type Mode = { kind: 'api'; token: unknown } | {
-  kind: 'local'; password: unknown; advertisedPort: number;
-  page: Uint8Array<ArrayBuffer>;
-};
+type AdminPage = { advertisedPort: number; html: Uint8Array<ArrayBuffer> };
 
 async function readInput<T>(req: Request, schema: z.ZodType<T>): Promise<{ data: T } | { response: Response }> {
   if (!/^application\/json(?:\s*;|$)/i.test(req.headers.get('content-type') ?? '')) {
@@ -56,13 +52,11 @@ async function readInput<T>(req: Request, schema: z.ZodType<T>): Promise<{ data:
   }
 }
 
-export function gatewayHandler({ recorder, mode, log = () => {} }: { recorder: Control; mode: Mode; log?: Logger }) {
-  const credential = mode.kind === 'local' ? secret.safeParse(mode.password) : bearerToken.safeParse(mode.token);
-  if (!credential.success) throw new Error(mode.kind === 'local'
-    ? 'Set ADMIN_PASSWORD to a strong password (at least 16 characters).'
-    : 'Set GATEWAY_ADMIN_TOKEN to a private random token (32-256 letters, digits, underscores or hyphens).');
-  const expected = digest(mode.kind === 'local' ? `Basic ${Buffer.from(`admin:${credential.data}`).toString('base64')}` : `Bearer ${credential.data}`);
-  const localHosts = (port: number) => mode.kind === 'local' && [port, mode.advertisedPort]
+export function gatewayHandler({ recorder, token, adminPage, log = () => {} }: { recorder: Control; token: unknown; adminPage?: AdminPage; log?: Logger }) {
+  const credential = bearerToken.safeParse(token);
+  if (!credential.success) throw new Error('Set API_ACCESS_TOKEN to a private random token (32-256 letters, digits, underscores or hyphens).');
+  const expected = digest(`Bearer ${credential.data}`);
+  const localHosts = (port: number) => adminPage && [port, adminPage.advertisedPort]
     .flatMap(p => [`127.0.0.1:${p}`, `localhost:${p}`]);
 
   return async (req: Request, port: number): Promise<Response> => {
@@ -71,17 +65,16 @@ export function gatewayHandler({ recorder, mode, log = () => {} }: { recorder: C
     if (allowedHosts && (host === null || !allowedHosts.includes(host))) return failure(403, 'loopback_only', 'Loopback only.');
     const path = new URL(req.url).pathname;
     if (req.method === 'GET' && path === '/health') return json({ status: 'ok' });
-    const localPage = mode.kind === 'local' && req.method === 'GET' && path === '/';
-    if (!localPage && !path.startsWith(`${prefix}/`)) return notFound();
+    // The static page contains no credential or recorder state; it prompts for the token.
+    if (adminPage && req.method === 'GET' && path === '/') return new Response(adminPage.html, { headers: {
+      ...headers, 'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    } });
+    if (!path.startsWith(`${prefix}/`)) return notFound();
     if (!timingSafeEqual(digest(req.headers.get('authorization') ?? ''), expected)) {
-      const challenge = mode.kind === 'local' ? 'Basic realm="WhatsApp test recorder"' : 'Bearer';
-      return failure(401, 'unauthorized', 'Authentication required.', { 'WWW-Authenticate': challenge });
+      return failure(401, 'unauthorized', 'Authentication required.', { 'WWW-Authenticate': 'Bearer' });
     }
     try {
-      if (mode.kind === 'local' && localPage) return new Response(mode.page, { headers: {
-        ...headers, 'Content-Type': 'text/html; charset=utf-8',
-        'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-      } });
       if (req.method === 'GET') {
         if (path === `${prefix}/status`) {
           return json(gatewayStatus.parse(recorder.status()));
@@ -92,7 +85,7 @@ export function gatewayHandler({ recorder, mode, log = () => {} }: { recorder: C
       if (req.method !== 'POST') return notFound();
       const operation = path === `${prefix}/connection/link` ? 'link' : path === `${prefix}/connection/unlink` ? 'unlink' : path === `${prefix}/history` ? 'older' : null;
       if (!operation) return notFound();
-      if (mode.kind === 'local' && req.headers.get('origin') !== `http://${host}`) return failure(403, 'origin_mismatch', 'Origin does not match.');
+      if (adminPage && req.headers.get('origin') !== `http://${host}`) return failure(403, 'origin_mismatch', 'Origin does not match.');
       if (operation === 'link') {
         const input = await readInput(req, linkInput);
         if ('response' in input) return input.response;
