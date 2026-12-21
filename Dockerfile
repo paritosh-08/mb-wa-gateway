@@ -1,13 +1,26 @@
-FROM node:22-bookworm-slim AS app
+FROM oven/bun:1.5.0 AS build
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --no-audit --no-fund && mkdir /data && chown node:node /data
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+COPY tsconfig.json ./
 COPY src ./src
-USER node
-CMD ["node", "src/server.js"]
+COPY docker/local-api.ts ./docker/local-api.ts
+COPY prototype/relay.ts ./prototype/relay.ts
+COPY scripts ./scripts
+RUN bun run typecheck && bun run build
+
+FROM oven/bun:1.5.0 AS app
+WORKDIR /app
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile --production && mkdir /data && chown bun:bun /data
+COPY src ./src
+COPY --from=build /app/dist ./dist
+# Keep the existing named volumes writable across upgrades and rollbacks.
+USER 1000:1000
+CMD ["bun", "src/server.ts"]
 
 FROM app AS local-fixture
-COPY docker/local-api.js ./docker/local-api.js
-CMD ["node", "docker/local-api.js"]
+COPY docker/local-api.ts ./docker/local-api.ts
+CMD ["bun", "docker/local-api.ts"]
 
 FROM app AS recorder

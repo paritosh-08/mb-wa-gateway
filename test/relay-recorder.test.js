@@ -4,8 +4,8 @@ import { EventEmitter } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { makeRecorder } from '../src/recorder.js';
-import { fileClaims, makeTestRelay } from '../src/relay.js';
+import { makeRecorder } from '../src/recorder.ts';
+import { fileClaims, makeTestRelay } from '../src/relay.ts';
 
 const peer = '1001@lid';
 const target = { peer, botId: 'fixture-private-bot', serviceId: 'fixture-aiswini' };

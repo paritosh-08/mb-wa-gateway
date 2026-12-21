@@ -1,7 +1,12 @@
 *
 !package.json
-!package-lock.json
+!bun.lock
+!tsconfig.json
 !src/
 !src/**
+!scripts/
+!scripts/**
+!prototype/
+!prototype/**
 !docker/
 !docker/**

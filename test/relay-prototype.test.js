@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { makeTestRelay, fileClaims } from '../prototype/relay.js';
+import { makeTestRelay, fileClaims } from '../prototype/relay.ts';
 
 const peer = '1001@lid'; // Synthetic fixture, not a real WhatsApp ID.
 const target = { botId: 'fixture-private-bot', serviceId: 'fixture-aiswini' };

@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { setImmediate as tick } from 'node:timers/promises';
 import test from 'node:test';
-import { makeRecorder } from '../src/recorder.js';
+import { makeRecorder } from '../src/recorder.ts';
 
 const chat = '1000@lid';
 const image = (id, extra = {}) => ({

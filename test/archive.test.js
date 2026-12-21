@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makePrivateArchive } from '../src/archive.js';
+import { makePrivateArchive } from '../src/archive.ts';
 
 const ref = { chatId: '2000@g.us', messageId: 'fixture-msg' };
 const owner = { kind: 'person', id: 'fixture-enba' };
