@@ -1,8 +1,16 @@
-# MediBuddy WhatsApp gateway — local development
+# MediBuddy WhatsApp gateway
 
-Docker Compose runs the recorder on your machine. It goes through one Supabase API for PostgreSQL and private media, locally or in a hosted Supabase project. Starting the stack automatically reconnects a saved WhatsApp link. Without one, it stays idle until you pair a test number. The recorder does not deploy anything or send chat messages.
+The gateway records WhatsApp messages and supported attachments to PostgreSQL and private storage. It does not send chat replies.
 
-## Run locally
+Choose how to run it:
+
+- [Local recorder with local storage](#run-the-recorder-with-local-storage): `just up` starts the browser UI, PostgreSQL, and a private media fixture on your machine. No hosted Supabase credentials are needed.
+- [Local recorder with hosted Supabase](#run-the-recorder-with-hosted-supabase): `just up-hosted` starts the browser UI on your machine and writes to your Supabase project. It does not deploy the gateway.
+- [API-only deployment](#deploy-the-api-only-gateway): the `gateway-api` image runs without a browser UI and uses hosted Supabase. Release tags publish the image; deployment is a separate step.
+
+Both the browser recorder and the API-only gateway reconnect a saved WhatsApp link on startup. Without a saved link, they stay idle until you pair a number.
+
+## Run the recorder with local storage
 
 Install [just](https://just.systems) and Docker with Compose. Run `just` to see the available commands. Docker supplies Bun for the services.
 
@@ -14,11 +22,11 @@ To start over, run `just down-purge` and type `purge` at the prompt. This stops 
 
 The local API, PostgREST and database have no published ports. The fixture is not a full Supabase stack and its fixed credentials must never be used in deployment. It applies both repo SQL migrations to new volumes and supports only the database routes and private `wa-media` object operations needed here. To inspect local rows: `docker compose exec db psql -U postgres -d wa_dev`. Don't run two recorders against the same WhatsApp link.
 
-## Use a Supabase project instead
+## Run the recorder with hosted Supabase
 
 In **`.env` in this directory**, set `SUPABASE_URL` to `https://<project-ref>.supabase.co` and `SUPABASE_SECRET_KEY` to the backend `sb_secret_…` key from **Settings → API Keys**. Keep that key server-side; a publishable key, legacy JWT, or database password won't work as the app key.
 
-After the schema is in place, run the recorder by itself:
+After you [apply the schema](#apply-the-gateway-schema-once), run the recorder on your machine:
 
 ```sh
 just up-hosted
@@ -45,9 +53,11 @@ Before you link for hosted storage, confirm you're authorized to store the numbe
 
 `wa_dm_names.display_name` holds one optional name for a DM with stored messages. It uses names already supplied by WhatsApp, preferring chat or saved names, then a profile name, then an incoming message's push name. It does not fetch a contact directory, infer a name from outgoing messages, or rewrite message rows. If WhatsApp does not supply a label, no label is stored. Both tables already exist in the gateway schema; no new migration is required.
 
-## API-only mode
+## Deploy the API-only gateway
 
-The local test page calls the same [gateway API](docs/gateway-api.md) as a future PromptQL HTTP integration. Use the Docker target `gateway-api` for API-only mode; it exposes no browser page. Both modes link with a phone pairing code. [Saved-link recovery](docs/gateway-api.md#saved-link-recovery) runs at startup in both modes. `just up` and `just up-hosted` still use the local browser recorder.
+Use the Docker target `gateway-api`, or pull a versioned image after it has been published. Neither `just up` nor `just up-hosted` starts this target. The [gateway API guide](docs/gateway-api.md) covers authenticated management, hosted Supabase settings, and the persistent `/data/wa-auth` mount. Keep the management API behind trusted HTTPS and run only one gateway against a saved link.
+
+The browser recorder uses the same management API. Both modes link with a phone pairing code and have the same [saved-link recovery](docs/gateway-api.md#saved-link-recovery) behavior.
 
 ## CI and image releases
 
@@ -55,7 +65,7 @@ GitHub Actions runs the typecheck, synthetic tests, and a Docker build of `gatew
 
 For a release, push a SemVer Git tag such as `v0.1.0` or `v0.1.0-rc.1` on a reviewed commit from `main`. After checks pass, GitHub Actions publishes the API-only image to `ghcr.io/paritosh-08/mb-wa-gateway` for Linux AMD64 and ARM64. Pull a specific version such as `ghcr.io/paritosh-08/mb-wa-gateway:0.1.0` for a deployment you can reproduce. Stable releases also update `latest`; prereleases publish the version tag only. Publishing does not deploy the gateway. Leave the package private and grant package access to the accounts that need to pull it. The local fixture and browser recorder images are built locally, not published by this workflow.
 
-## Tests
+## Development checks
 
 Install Bun 1.5.0 (the version pinned in `package.json` and Docker), then run `just setup` and `just check`. The latter runs the strict TypeScript check and synthetic tests without Supabase credentials or a WhatsApp link. Use `just typecheck` or `just test` to run either check separately. The test command also builds the typed browser script into the HTML asset.
 
