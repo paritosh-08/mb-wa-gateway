@@ -5,3 +5,5 @@ node_modules/
 .wa-auth*/
 coverage/
 *.log
+
+dist/

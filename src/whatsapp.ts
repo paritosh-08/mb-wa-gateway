@@ -1,9 +1,15 @@
 import makeWASocket, { Browsers, DisconnectReason, downloadMediaMessage, proto, useMultiFileAuthState } from 'baileys';
 import pino from 'pino';
 import { mkdir, chmod, rm } from 'node:fs/promises';
+import { z } from 'zod';
+import type { Socket, SocketFactory } from './recorder.ts';
+import { errorMetadata } from './boundary.ts';
+import type { Logger } from './boundary.ts';
 
-export function whatsappFactory(authDir) {
-  async function makeSocket() {
+const disconnect = z.object({ lastDisconnect: z.object({ error: errorMetadata }).optional() });
+
+export function whatsappFactory(authDir: string, log: Logger = () => {}): SocketFactory {
+  async function makeSocket(): Promise<Socket> {
     await mkdir(authDir, { recursive: true, mode: 0o700 });
     await chmod(authDir, 0o700);
     const { state, saveCreds } = await useMultiFileAuthState(authDir);
@@ -21,13 +27,13 @@ export function whatsappFactory(authDir) {
     let pendingAuth = Promise.resolve();
     socket.ev.on('creds.update', () => {
       pendingAuth = pendingAuth.catch(() => {}).then(saveCreds);
-      pendingAuth.catch(() => console.error('WhatsApp session state could not be saved.'));
+      pendingAuth.catch(() => log('WhatsApp session state could not be saved.'));
     });
     return {
       on: (event, handler) => socket.ev.on(event, handler),
       connect: () => socket.connect(),
       registered: () => Boolean(state.creds.registered),
-      close: () => socket.end(),
+      close: () => socket.end(undefined),
       logout: () => socket.logout(),
       requestCode: phone => socket.requestPairingCode(phone),
       flushAuth: () => pendingAuth,
@@ -36,7 +42,7 @@ export function whatsappFactory(authDir) {
       listGroups: () => socket.groupFetchAllParticipating(),
       groupMetadata: id => socket.groupMetadata(id),
       isOnDemand: event => Boolean(event.peerDataRequestSessionId) || event.syncType === proto.HistorySync.HistorySyncType.ON_DEMAND,
-      isRestart: update => update.lastDisconnect?.error?.output?.statusCode === DisconnectReason.restartRequired,
+      isRestart: update => disconnect.safeParse(update).data?.lastDisconnect?.error.output?.statusCode === DisconnectReason.restartRequired,
     };
   }
   makeSocket.clearAuth = () => rm(authDir, { recursive: true, force: true });

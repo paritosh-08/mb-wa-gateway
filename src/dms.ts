@@ -1,22 +1,32 @@
-import { chatType } from './messages.js';
+import { z } from 'zod';
+import { chatType, optionalText } from './messages.ts';
+import type { MessageRow } from './messages.ts';
+import type { NameSource, Store } from './store.ts';
+
+const dmPacket = z.object({ key: z.object({ remoteJid: z.string(), remoteJidAlt: optionalText, fromMe: z.boolean().nullish().catch(undefined) }), pushName: optionalText });
+const chatFields = z.object({ id: optionalText, lidJid: optionalText, accountLid: optionalText, pnJid: optionalText, displayName: optionalText, name: optionalText });
+const contactFields = z.object({ id: optionalText, lid: optionalText, phoneNumber: optionalText, name: optionalText, verifiedName: optionalText, notify: optionalText });
+const mappingFields = z.object({ lid: optionalText, pn: optionalText });
+type MetadataInput = { chats?: readonly unknown[]; contacts?: readonly unknown[]; messages?: readonly unknown[]; mappings?: readonly unknown[]; rows?: readonly Pick<MessageRow, 'chat_id' | 'chat_type'>[]; historical?: boolean };
+type Candidate = { key: string; name: string; source: NameSource };
 
 const rank = { push_name: 1, profile: 2, conversation: 3 };
-const clean = value => typeof value === 'string' ? value.trim().slice(0, 256) || null : null;
+const clean = (value: unknown) => typeof value === 'string' ? value.trim().slice(0, 256) || null : null;
 
-function identity(jid) {
-  if (chatType(jid) !== 'dm') return null;
+function identity(jid: unknown) {
+  if (typeof jid !== 'string' || chatType(jid) !== 'dm') return null;
   return jid.replace(/:\d+(?=@)/, '').replace(/@c\.us$/, '@s.whatsapp.net');
 }
 
-export function dmMetadata({ chats, contacts, messages, mappings, rows, historical = false }) {
-  const recorded = new Set();
-  const links = [];
-  const candidates = [];
-  const link = (a, b) => {
-    a = identity(a); b = identity(b);
+export function dmMetadata({ chats, contacts, messages, mappings, rows, historical = false }: MetadataInput) {
+  const recorded = new Set<string>();
+  const links: [string, string][] = [];
+  const candidates: Candidate[] = [];
+  const link = (left: unknown, right: unknown) => {
+    const a = identity(left), b = identity(right);
     if (a && b && a !== b) links.push([a, b]);
   };
-  const offer = (id, value, source) => {
+  const offer = (id: unknown, value: unknown, source: NameSource) => {
     const key = identity(id);
     const name = clean(value);
     if (key && name) candidates.push({ key, name, source });
@@ -24,18 +34,25 @@ export function dmMetadata({ chats, contacts, messages, mappings, rows, historic
   for (const row of rows ?? []) {
     if (row.chat_type === 'dm') recorded.add(row.chat_id);
   }
-  for (const message of messages ?? []) {
-    const { remoteJid, remoteJidAlt, fromMe } = message?.key ?? {};
+  for (const raw of messages ?? []) {
+    const parsed = dmPacket.safeParse(raw);
+    if (!parsed.success) continue;
+    const message = parsed.data;
+    const { remoteJid, remoteJidAlt, fromMe } = message.key;
     if (!recorded.has(remoteJid)) continue;
     link(remoteJid, remoteJidAlt);
     if (fromMe === false) offer(remoteJid, message.pushName, 'push_name');
   }
-  for (const chat of chats ?? []) {
+  for (const raw of chats ?? []) {
+    const chat = chatFields.safeParse(raw).data;
+    if (!chat) continue;
     link(chat?.id, chat?.lidJid ?? chat?.accountLid);
     link(chat?.id, chat?.pnJid);
     offer(chat?.id, clean(chat?.displayName) ?? clean(chat?.name), 'conversation');
   }
-  for (const contact of contacts ?? []) {
+  for (const raw of contacts ?? []) {
+    const contact = contactFields.safeParse(raw).data;
+    if (!contact) continue;
     const id = identity(contact?.id) ?? identity(contact?.lid) ?? identity(contact?.phoneNumber);
     link(id, contact?.lid);
     link(id, contact?.phoneNumber);
@@ -43,57 +60,61 @@ export function dmMetadata({ chats, contacts, messages, mappings, rows, historic
     if (name) offer(id, name, 'conversation');
     else offer(id, clean(contact?.verifiedName) ?? clean(contact?.notify), 'profile');
   }
-  for (const mapping of mappings ?? []) link(mapping?.lid, mapping?.pn);
+  for (const raw of mappings ?? []) {
+    const mapping = mappingFields.safeParse(raw).data;
+    if (mapping) link(mapping.lid, mapping.pn);
+  }
   return { recorded, links, candidates, historical };
 }
 
-export function makeDmSync({ store, active, onFailure }) {
-  const known = new Map(); // Normalized JID -> existing wa_messages.chat_id values.
-  const saved = new Map();
+export function makeDmSync({ store, active, onFailure, now = Date.now }: { store: Pick<Store, 'listRecordedDms' | 'writeDmNames'>; active: () => boolean; onFailure: () => void; now?: () => number }) {
+  const known = new Map<string, Set<string>>(); // Normalized JID -> existing wa_messages.chat_id values.
+  const saved = new Map<string, Omit<Candidate, 'key'>>();
   let loaded = false;
   let pending = Promise.resolve();
 
-  function register(chatId) {
+  function register(chatId: string) {
     const key = identity(chatId);
     if (!key) return;
-    if (!known.has(key)) known.set(key, new Set());
-    known.get(key).add(chatId);
+    const ids = known.get(key) ?? new Set<string>();
+    ids.add(chatId);
+    known.set(key, ids);
   }
 
   async function load() {
     if (loaded) return;
-    let after;
+    let after: string | undefined;
     while (active()) {
       const page = await store.listRecordedDms(after);
       if (!page.length) { loaded = true; break; }
       for (const row of page) {
         register(row.chat_id);
-        if (rank[row.name_source] && clean(row.display_name)) {
+        if (row.name_source && row.display_name && clean(row.display_name)) {
           saved.set(row.chat_id, { name: row.display_name, source: row.name_source });
         }
       }
-      after = page.at(-1).chat_id;
+      after = page.at(-1)?.chat_id;
     }
   }
 
-  function learnAliases(links) {
+  function learnAliases(links: [string, string][]) {
     // Follow only explicit WhatsApp identity mappings, rooted in already-recorded chats.
-    const graph = new Map();
+    const graph = new Map<string, Set<string>>();
     for (const [a, b] of links) {
-      if (!graph.has(a)) graph.set(a, new Set());
-      if (!graph.has(b)) graph.set(b, new Set());
-      graph.get(a).add(b);
-      graph.get(b).add(a);
+      const left = graph.get(a) ?? new Set<string>();
+      const right = graph.get(b) ?? new Set<string>();
+      left.add(b); right.add(a);
+      graph.set(a, left); graph.set(b, right);
     }
-    const visited = new Set();
+    const visited = new Set<string>();
     for (const key of graph.keys()) {
       if (visited.has(key)) continue;
       const linked = [key];
-      const ids = new Set();
+      const ids = new Set<string>();
       visited.add(key);
       for (const jid of linked) {
         for (const id of known.get(jid) ?? []) ids.add(id);
-        for (const neighbor of graph.get(jid)) {
+        for (const neighbor of graph.get(jid) ?? []) {
           if (!visited.has(neighbor)) { visited.add(neighbor); linked.push(neighbor); }
         }
       }
@@ -102,7 +123,7 @@ export function makeDmSync({ store, active, onFailure }) {
   }
 
   return {
-    observe(event, written) {
+    observe(event: ReturnType<typeof dmMetadata>, written?: Promise<boolean>) {
       if (!event.recorded.size && !event.candidates.length && !event.links.length) return;
       pending = pending.then(async () => {
         if (!active()) return;
@@ -114,7 +135,7 @@ export function makeDmSync({ store, active, onFailure }) {
         if (!active()) return;
         if (recorded) for (const id of event.recorded) register(id);
         learnAliases(event.links);
-        const changes = new Map();
+        const changes = new Map<string, Omit<Candidate, 'key'>>();
         for (const { key, name, source } of event.candidates) {
           for (const chatId of known.get(key) ?? []) {
             const previous = changes.get(chatId) ?? saved.get(chatId);
@@ -124,7 +145,7 @@ export function makeDmSync({ store, active, onFailure }) {
           }
         }
         if (!changes.size || !active()) return;
-        const updatedAt = new Date().toISOString();
+        const updatedAt = new Date(now()).toISOString();
         await store.writeDmNames([...changes].map(([chat_id, { name, source }]) => ({
           chat_id, display_name: name, name_source: source, updated_at: updatedAt,
         })));

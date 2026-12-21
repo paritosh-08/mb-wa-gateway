@@ -2,6 +2,18 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { errorMetadata, wireNumber } from './boundary.ts';
+import type { CaptureRow } from './media.ts';
+
+type Post = { botId: string; requestId: string; text: string };
+type RelayOptions = {
+  peer: string; botId: string; serviceId: string; now?: () => number;
+  consent: () => Promise<unknown>; claim: (key: string) => Promise<boolean>;
+  postAndWait: (input: Post) => Promise<unknown>;
+  reply: (input: Post & { peer: string; serviceId: string }) => Promise<unknown>;
+};
+type RelayInput = { event?: unknown; stored?: boolean; active?: () => boolean; storedRows?: CaptureRow[] };
+type RelayResult = { state: 'not-authorized' | 'duplicate' | 'claim-failed' | 'delivery-unknown' | 'rejected-reply' | 'replied' };
 
 const peerId = z.string().regex(/^[0-9]{1,30}@(?:lid|s\.whatsapp\.net)$/);
 const fixtureId = z.string().max(128).regex(/^fixture-[a-z0-9-]+$/);
@@ -18,11 +30,11 @@ const packetSchema = z.object({
     z.object({ conversation: textBody }).strict(),
     z.object({ extendedTextMessage: z.object({ text: textBody }) }).strict(),
   ]),
-  messageTimestamp: z.unknown(),
+  messageTimestamp: wireNumber,
 });
 
-export function fileClaims(dir) {
-  return async key => {
+export function fileClaims(dir: string) {
+  return async (key: string) => {
     if (!requestId.safeParse(key).success) throw new Error('Invalid relay claim key');
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const st = await lstat(dir);
@@ -30,7 +42,7 @@ export function fileClaims(dir) {
     let file;
     try { file = await open(join(dir, key), 'wx', 0o600); }
     catch (error) {
-      if (error.code === 'EEXIST') return false;
+      if (errorMetadata.safeParse(error).data?.code === 'EEXIST') return false;
       throw error;
     }
     await file.close();
@@ -44,11 +56,11 @@ export function fileClaims(dir) {
 
 // Only fixture transports are supplied in this release. The executable server
 // never injects this relay, and the real WhatsApp socket has no reply adapter.
-export function makeTestRelay({ peer, botId, serviceId, consent, claim, postAndWait, reply, now = Date.now }) {
+export function makeTestRelay({ peer, botId, serviceId, consent, claim, postAndWait, reply, now = Date.now }: RelayOptions) {
   if (!exactTarget.safeParse({ peer, botId, serviceId }).success ||
       ![consent, claim, postAndWait, reply, now].every(fn => typeof fn === 'function')) throw new Error('Use a synthetic peer, fixture bot and fixture service account');
 
-  async function authorized(sentAt, active) {
+  async function authorized(sentAt: number, active: () => boolean) {
     try {
       const grant = grantSchema.safeParse(await consent());
       if (!active() || !grant.success) return false;
@@ -57,7 +69,7 @@ export function makeTestRelay({ peer, botId, serviceId, consent, claim, postAndW
     } catch { return false; }
   }
 
-  async function onText(text, sentAt, id, active) {
+  async function onText(text: string, sentAt: number, id: string, active: () => boolean): Promise<RelayResult> {
     if (!await authorized(sentAt, active)) return { state: 'not-authorized' };
     const correlation = createHash('sha256').update(JSON.stringify([peer, id])).digest('hex');
     try { if (!await claim(correlation)) return { state: 'duplicate' }; }
@@ -76,7 +88,7 @@ export function makeTestRelay({ peer, botId, serviceId, consent, claim, postAndW
     return { state: 'replied' };
   }
 
-  return async ({ event, stored, active = () => true, storedRows } = {}) => {
+  return async ({ event, stored, active = () => true, storedRows }: RelayInput = {}) => {
     const batch = eventSchema.safeParse(event);
     if (stored !== true || !active() || !batch.success) return [];
     const results = [];
@@ -86,10 +98,10 @@ export function makeTestRelay({ peer, botId, serviceId, consent, claim, postAndW
       const parsed = packetSchema.safeParse(packet);
       if (!parsed.success || parsed.data.key.remoteJid !== peer) continue;
       const { key, message, messageTimestamp } = parsed.data;
-      const text = message.conversation ?? message.extendedTextMessage?.text;
+      const text = 'conversation' in message ? message.conversation : message.extendedTextMessage.text;
       // The recorder passes the actual normalized rows it just wrote.
       if (captured && captured.get(key.id) !== text) continue;
-      const sentAt = Number(messageTimestamp?.toString()) * 1000;
+      const sentAt = messageTimestamp * 1000;
       const age = now() - sentAt;
       if (!Number.isFinite(sentAt) || age < -10_000 || age > 60_000) continue;
       results.push(await onText(text, sentAt, key.id, active));

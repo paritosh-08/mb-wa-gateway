@@ -4,9 +4,11 @@ Docker Compose runs the recorder on your machine. It goes through one Supabase A
 
 ## Run locally
 
+Install [just](https://just.systems) and Docker with Compose. Run `just` to see the available commands. Docker supplies Bun for the services.
+
 1. In this directory, copy `.env.example` to `.env` **only if `.env` does not already exist**. Set `ADMIN_PASSWORD` (16+ characters; don't paste it in chat). No Supabase credentials are needed. Local mode ignores any `SUPABASE_URL` and `SUPABASE_SECRET_KEY` in `.env` so it cannot write to your hosted project.
-2. Run `docker compose up --build --wait` and open `http://127.0.0.1:3100` (or the port you set with `PORT`). Sign in as `admin` with `ADMIN_PASSWORD`. Use a spare test number; linking and reconnecting are manual.
-3. `docker compose down` stops the stack and keeps the database, private media and saved link. Don't add `-v` unless you intentionally want to delete all three. The dev volumes start empty and do not import the previous database or existing host `.wa-auth/`.
+2. Run `just up` and open `http://127.0.0.1:3100` (or the port you set with `PORT`). Sign in as `admin` with `ADMIN_PASSWORD`. Use a spare test number; linking and reconnecting are manual.
+3. `just down` stops the stack and keeps the database, private media and saved link. Avoid `docker compose down -v` unless you intentionally want to delete all three. The dev volumes start empty and do not import the previous database or existing host `.wa-auth/`.
 
 The local API, PostgREST and database have no published ports. The fixture is not a full Supabase stack and its fixed credentials must never be used in deployment. It applies both repo SQL migrations to new volumes and supports only the database routes and private `wa-media` object operations needed here. To inspect local rows: `docker compose exec db psql -U postgres -d wa_dev`. Don't run two recorders against the same WhatsApp link.
 
@@ -17,10 +19,10 @@ In **`.env` in this directory**, set `SUPABASE_URL` to `https://<project-ref>.su
 After the schema is in place, run the recorder by itself:
 
 ```sh
-docker compose -p mb-wa-gateway-hosted -f compose.recorder.yaml up --build --wait
+just up-hosted
 ```
 
-This starts no local database, PostgREST, or storage fixture. Stop the local stack first if both modes use the same port. The separate Compose project keeps the linked-device session separate from local test mode. Open the same loopback admin URL (default `http://127.0.0.1:3100`) and sign in with the same `ADMIN_PASSWORD`. `--wait` confirms that admin is reachable, not that Supabase credentials or schema work. Stop with `docker compose -p mb-wa-gateway-hosted -f compose.recorder.yaml down`, without `-v`, to retain the session.
+This starts no local database, PostgREST, or storage fixture. Stop the local stack first if both modes use the same port. The separate Compose project keeps the linked-device session separate from local test mode. Open the same loopback admin URL (default `http://127.0.0.1:3100`) and sign in with the same `ADMIN_PASSWORD`. `--wait` confirms that admin is reachable, not that Supabase credentials or schema work. Stop with `just down-hosted` to retain the session.
 
 ### Apply the gateway schema once
 
@@ -28,7 +30,7 @@ This starts no local database, PostgREST, or storage fixture. Stop the local sta
 2. From the workspace, run:
 
    ```sh
-   docker compose run --rm migrate
+   just migrate-hosted
    ```
 
    This applies [the baseline](supabase/migrations/20261216000400_wa_gateway_baseline.sql) and [the private media migration](supabase/migrations/20261216000500_wa_private_media.sql) together to a fresh gateway schema. If any gateway table, view, or the `wa-media` bucket already exists, it stops without modifying it. If a migration fails, neither is applied. Only the one-off migration container receives the Postgres URI. Normal `docker compose up` does not run it, and the local Docker database is initialized separately. Prefer not to keep the Postgres URI in `.env` after the one-off command; the recorder only needs the two API values.
@@ -43,7 +45,7 @@ Before you link for hosted storage, confirm you're authorized to store the numbe
 
 ## Tests
 
-`npm ci && npm test` uses synthetic events and runs without Supabase credentials or a WhatsApp link. Node.js 22 or later is required to run tests outside Docker.
+Install Bun 1.5.0 (the version pinned in `package.json` and Docker), then run `just setup` and `just check`. The latter runs the strict TypeScript check and synthetic tests without Supabase credentials or a WhatsApp link. Use `just typecheck` or `just test` to run either check separately. The test command also builds the typed browser script into the HTML asset.
 
 - The one-DM relay is exercised through the recorder with test transports. Normal startup is recorder-only: no environment variable enables replies and there is no live PromptQL or WhatsApp reply adapter. See [the relay notes](prototype/README.md).
 - The archive policy is tested with synthetic identities and storage adapters. It restricts rows and files to the owner unless the owner grants access to one service account. That grant is separate from consent to relay a DM. There is no archive HTTP endpoint, live PromptQL claim mapping, or migration that grants SaaS users access; the Supabase recorder key stays server-side.

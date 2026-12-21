@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dmMetadata, makeDmSync } from '../src/dms.js';
-import { makeStore } from '../src/store.js';
+import { dmMetadata, makeDmSync } from '../src/dms.ts';
+import { makeStore } from '../src/store.ts';
 
 const A = '1000@lid';
 const PN = '15550100000@s.whatsapp.net';

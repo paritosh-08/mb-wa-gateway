@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
-import { databaseConfig } from '../src/config.js';
-import { getAttachment, boundedMedia, MAX_MEDIA_BYTES } from '../src/media.js';
-import { makeRecorder } from '../src/recorder.js';
-import { makeStore } from '../src/store.js';
+import { databaseConfig } from '../src/config.ts';
+import { getAttachment, boundedMedia, MAX_MEDIA_BYTES } from '../src/media.ts';
+import { makeRecorder } from '../src/recorder.ts';
+import { makeStore } from '../src/store.ts';
 
 const dm = '1000@lid';
 const group = '2000@g.us';

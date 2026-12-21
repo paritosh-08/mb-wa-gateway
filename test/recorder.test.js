@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once, EventEmitter } from 'node:events';
 import { setImmediate as tick } from 'node:timers/promises';
-import { rowsFrom } from '../src/messages.js';
-import { makeRecorder } from '../src/recorder.js';
-import { makeStore } from '../src/store.js';
-import { adminServer } from '../src/server.js';
+import { rowsFrom } from '../src/messages.ts';
+import { makeRecorder } from '../src/recorder.ts';
+import { makeStore } from '../src/store.ts';
+import { adminServer } from '../src/server.ts';
 
 const DM = '1000@s.whatsapp.net';
 const GROUP = '2000@g.us';
@@ -33,7 +33,7 @@ function fakeWhatsApp({ registered = false, listGroups = async () => ({}), group
       fetchHistory: async (...args) => { calls.push(['fetchHistory', ...args]); },
       listGroups,
       groupMetadata,
-      isOnDemand: event => event.onDemand === true,
+      isOnDemand: event => Boolean(event.peerDataRequestSessionId),
       isRestart: update => update.restart === true,
     };
     sockets.push(socket);
@@ -139,7 +139,7 @@ test('records live and backfill without duplicates and requests more history fro
   await recorder.drain();
   await recorder.older({ chatId: DM });
   assert.deepEqual(socket.calls.at(-1), ['fetchHistory', 50, { id: 'h', remoteJid: DM, fromMe: false }, 1799990000000]);
-  socket.emit('messaging-history.set', { onDemand: true, messages: [msg('o')] });
+  socket.emit('messaging-history.set', { peerDataRequestSessionId: 'older-request', messages: [msg('o')] });
   await recorder.drain();
   assert.deepEqual([...store.rows.values()].map(r => r.source), ['live', 'live', 'history', 'on_demand']);
   assert.equal(recorder.status().historyBatches, 2);
@@ -168,7 +168,7 @@ test('Supabase adapter batches, retries transient errors and ignores database du
   const store = makeStore({ url: 'https://example.invalid', key: 'fake-key', delay: async () => {}, fetchImpl: async (url, init) => {
     calls.push([url, init]);
     if (calls.length === 1) return new Response('transient', { status: 503 });
-    if (!init.method) return Response.json([{ message_id: 'old', sent_at: '2026-12-16T00:00:00Z' }]);
+    if (!init.method) return Response.json([{ message_id: 'old', from_me: false, sent_at: '2026-12-16T00:00:00Z' }]);
     return new Response(null, { status: 204 });
   } });
   await store.writeRows(rowsFrom(Array.from({ length: 101 }, (_, i) => msg(`${i}`)), 'live'));
