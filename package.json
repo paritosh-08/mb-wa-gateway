@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node --env-file=.env src/server.js",
     "test": "node --test"
@@ -11,6 +13,7 @@
   "dependencies": {
     "baileys": "7.2.3",
     "pino": "^9.6.0",
-    "qrcode": "1.5.4"
+    "qrcode": "1.5.4",
+    "zod": "4.3.6"
   }
 }

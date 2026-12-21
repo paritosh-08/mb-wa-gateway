@@ -3,7 +3,7 @@ import { makeGroupSync } from './groups.js';
 import { dmMetadata, makeDmSync } from './dms.js';
 import { boundedMedia, getAttachment } from './media.js';
 
-export function makeRecorder({ makeSocket, store, log = console.error, hosted = false }) {
+export function makeRecorder({ makeSocket, store, log = console.error, hosted = false, relay }) {
   let current;
   let state = { connection: 'idle', qr: null, code: null, historyBatches: 0, writeFailures: 0, groupSyncFailures: 0, dmSyncFailures: 0, mediaFailures: 0, lastError: null };
   let writes = Promise.resolve();
@@ -11,7 +11,30 @@ export function makeRecorder({ makeSocket, store, log = console.error, hosted = 
   let mediaWrites = Promise.resolve();
   let queuedMedia = 0;
   let cleanup = Promise.resolve();
+  let relayWork = Promise.resolve();
+  let queuedRelayBatches = 0;
   let requestingHistory = false;
+  const rowKey = row => JSON.stringify([row.chat_id, row.message_id]);
+
+  function queueRelay(session, socket, event, rows, insertedRows, status) {
+    if (queuedRelayBatches >= 16) {
+      status.relayFailures = (status.relayFailures ?? 0) + 1;
+      log('Local reply relay queue is full.');
+      return;
+    }
+    queuedRelayBatches++;
+    const active = () => current === session && session.socket === socket && state.connection === 'connected';
+    relayWork = relayWork.then(async () => {
+      const added = await insertedRows;
+      if (!added?.length || !active()) return;
+      const ids = new Set(added.map(rowKey));
+      const storedRows = rows.filter(row => ids.has(rowKey(row)));
+      if (storedRows.length) await relay({ event, stored: true, storedRows, active });
+    }).catch(() => {
+      status.relayFailures = (status.relayFailures ?? 0) + 1;
+      log('Local reply relay could not complete.');
+    }).finally(() => { queuedRelayBatches--; });
+  }
 
   function queueMedia(session, socket, jobs, written, status) {
     for (const job of jobs) {
@@ -60,15 +83,18 @@ export function makeRecorder({ makeSocket, store, log = console.error, hosted = 
     let written;
     if (rows.length) {
       const status = state;
-      written = writes.then(async () => {
-        await store.writeRows(rows);
-        return true;
+      const identifyNew = Boolean(relay && !hosted && source === 'live' && status.connection === 'connected');
+      const inserted = writes.then(async () => {
+        const added = await store.writeRows(rows, { identifyNew });
+        return { added };
       }).catch(error => {
         status.writeFailures++;
         log('Supabase batch failed:', error.message); // Never log message contents, identifiers, or credentials.
-        return false;
+        return null;
       });
+      written = inserted.then(Boolean);
       writes = written;
+      if (identifyNew) queueRelay(session, socket, event, rows, inserted.then(result => result?.added), status);
     }
     if (jobs.length) queueMedia(session, socket, jobs, written, state);
     session.groups.observeMessages(rows, written);
@@ -236,8 +262,8 @@ export function makeRecorder({ makeSocket, store, log = console.error, hosted = 
       await cleanup;
       await previous?.starting;
       await closeSocket(previous?.socket);
-      await Promise.all([writes, mediaWrites, previous?.groups?.drain(), previous?.dms?.drain()]);
+      await Promise.all([writes, mediaWrites, relayWork, previous?.groups?.drain(), previous?.dms?.drain()]);
     },
-    drain: async () => { await Promise.all([writes, mediaWrites, current?.groups?.drain(), current?.dms?.drain()]); },
+    drain: async () => { await Promise.all([writes, mediaWrites, relayWork, current?.groups?.drain(), current?.dms?.drain()]); },
   };
 }
