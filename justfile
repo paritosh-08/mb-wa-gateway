@@ -28,7 +28,7 @@ down:
     {{local_compose}} down
 
 # Permanently delete the local database, private media, and saved link after confirmation.
-purge:
+down-purge:
     #!/bin/sh
     set -eu
     config=$({{local_compose}} config --no-interpolate)
