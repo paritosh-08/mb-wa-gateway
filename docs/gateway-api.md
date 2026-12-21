@@ -4,7 +4,9 @@ The gateway manages one linked WhatsApp device. The API controls the link, reque
 
 ## Running the API
 
-The Docker target `gateway-api` runs without the browser page and listens on port `3000` by default. Set `SUPABASE_URL` and `SUPABASE_SECRET_KEY` to the authorized Supabase project. Keep the service behind trusted HTTPS ingress. Mount a protected, durable volume at `/data/wa-auth`, and run only one gateway against that link.
+The Docker target `gateway-api` runs without the browser page and listens on port `3000` by default. Set `SUPABASE_URL` and `SUPABASE_SECRET_KEY` to the authorized Supabase project. Keep the service behind trusted HTTPS ingress. Persist `/data/wa-auth` and run only one gateway against that link.
+
+The image runs as UID/GID `1000:1000`. For a new Docker-managed volume, mount it at `/data`; the gateway can create its `wa-auth` directory there. If you mount a host directory directly at `/data/wa-auth`, make it writable only by UID/GID `1000:1000` (for example, ownership `1000:1000` and mode `0700`). Check this before pairing. `/health` can succeed even if the auth directory is not writable. For upgrades, preserve the existing volume and the path to the saved credentials; do not change the mount point without checking its contents.
 
 Set a different private `API_ACCESS_TOKEN` on each local or deployed instance. The server accepts 32 to 256 ASCII letters, digits, underscores or hyphens. `openssl rand -hex 32` generates a suitable value. If upgrading from the old token settings, set `API_ACCESS_TOKEN` in place of `GATEWAY_ADMIN_TOKEN` on deployments or `ADMIN_PASSWORD` locally. The change to API authentication alone needs no migration or new WhatsApp link. The optional relay has its own [deployment settings and install-time migration](mcp-dm-relay.md#set-up-the-gateway-once).
 
