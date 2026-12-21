@@ -4,9 +4,8 @@ import type { Recorder } from '../src/recorder.ts';
 import { ControlError } from '../src/control.ts';
 
 const token = 'test_gateway_token_not_a_real_secret_01';
-const password = 'synthetic-test-password';
 const bearer = `Bearer ${token}`;
-const basic = `Basic ${Buffer.from(`admin:${password}`).toString('base64')}`;
+const basic = 'Basic ' + Buffer.from(`admin:${token}`).toString('base64');
 const origin = 'http://127.0.0.1:3000';
 const statusPath = '/api/v1/status';
 const pairingPath = '/api/v1/connection/pairing';
@@ -31,11 +30,10 @@ function fixture() {
     async unlink() { operations.push(['unlink', undefined]); },
   };
   const logs: string[] = [];
-  const api = gatewayHandler({ recorder, mode: { kind: 'api', token }, log: message => logs.push(message) });
-  const local = gatewayHandler({ recorder, mode: {
-    kind: 'local', advertisedPort: 3000, password, page: new TextEncoder().encode('local page'),
-  } });
-  return { recorder, status, operations, logs, api, local };
+  const api = gatewayHandler({ recorder, token, log: message => logs.push(message) });
+  const adminPage = { advertisedPort: 3100, html: new TextEncoder().encode('local page') };
+  const local = gatewayHandler({ recorder, token, adminPage });
+  return { recorder, status, operations, logs, api, local, adminPage };
 }
 
 type Options = { authorization?: string; host?: string; from?: string; body?: string; contentType?: string };
@@ -59,32 +57,37 @@ test('API liveness does not read recorder status or expose a UI', async () => {
   expect((await api(request(qrPath, { authorization: bearer }), 3000)).status).toBe(404);
 });
 
-test('API requires the gateway credential for every management route', async () => {
-  const { api, operations } = fixture();
-  for (const authorization of ['', 'Bearer invalid', basic]) {
-    for (const path of [statusPath, pairingPath]) {
-      const res = await api(request(path, { authorization }), 3000);
-      expect(res.status).toBe(401);
-      expect(res.headers.get('www-authenticate')).toBe('Bearer');
+test('every management route requires the same bearer token with or without the local page', async () => {
+  const { api, local, operations, recorder } = fixture();
+  recorder.status = () => { throw new Error('unauthenticated requests must not inspect the recorder'); };
+  for (const handle of [api, local]) {
+    for (const authorization of ['', 'Bearer invalid', basic, token]) {
+      for (const path of [statusPath, pairingPath]) {
+        const res = await handle(request(path, { authorization }), 3000);
+        expect(res.status).toBe(401);
+        expect(res.headers.get('www-authenticate')).toBe('Bearer');
+      }
+      for (const path of [linkPath, unlinkPath, historyPath]) {
+        expect((await handle(post(path, {}, authorization, origin), 3000)).status).toBe(401);
+      }
     }
-    for (const path of [linkPath, unlinkPath, historyPath]) {
-      expect((await api(post(path, {}, authorization), 3000)).status).toBe(401);
-    }
+    expect((await handle(request(`${statusPath}?token=${token}`), 3000)).status).toBe(401);
+    expect((await handle(request('/health'), 3000)).status).toBe(200);
   }
   expect(operations).toEqual([]);
 });
 
 test('status never returns pairing material; only the authenticated pairing route returns a code', async () => {
   const { api, local } = fixture();
-  for (const [handle, authorization] of [[api, bearer], [local, basic]] as const) {
-    const status = await handle(request(statusPath, { authorization }), 3000);
+  for (const handle of [api, local]) {
+    const status = await handle(request(statusPath, { authorization: bearer }), 3000);
     const view = await status.json();
     expect(status.headers.get('cache-control')).toBe('no-store');
     expect(view).toMatchObject({ connection: 'pairing', writeFailures: 2 });
     expect(JSON.stringify(view)).not.toContain(testCode);
     expect(view).not.toHaveProperty('code');
     expect(view).not.toHaveProperty('qr');
-    const pairing = await handle(request(pairingPath, { authorization }), 3000);
+    const pairing = await handle(request(pairingPath, { authorization: bearer }), 3000);
     expect(pairing.headers.get('cache-control')).toBe('no-store');
     expect(await pairing.json()).toEqual({ code: testCode });
   }
@@ -126,20 +129,41 @@ test('API never uses provider error details; preserves safe typed conflicts', as
   expect(logs).toEqual(['Gateway API operation failed.']);
 });
 
-test('local browser keeps Basic auth, loopback host checks, same-origin mutations, and code-only pairing', async () => {
+test('the static local page opens without a token and contains no recorder state', async () => {
+  const { local, recorder } = fixture();
+  recorder.status = () => { throw new Error('the static page must not inspect the recorder'); };
+  expect((await local(request('/', { host: 'external.invalid' }), 3000)).status).toBe(403);
+  for (const host of ['127.0.0.1:3000', 'localhost:3100']) {
+    const page = await local(request('/', { host }), 3000);
+    expect(page.status).toBe(200);
+    expect(page.headers.get('www-authenticate')).toBeNull();
+    expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(page.headers.get('cache-control')).toBe('no-store');
+    expect(await page.text()).toBe('local page');
+  }
+});
+
+test('local recorder retains loopback Host and same-origin mutation checks after authentication', async () => {
   const { local, operations } = fixture();
-  expect((await local(request('/'), 3000)).status).toBe(401);
-  expect((await local(request('/', { authorization: basic, host: 'external.invalid' }), 3000)).status).toBe(403);
-  expect(await (await local(request('/', { authorization: basic }), 3000)).text()).toBe('local page');
-  expect((await local(request(qrPath, { authorization: basic }), 3000)).status).toBe(404);
-  expect((await local(post(linkPath, { mode: 'qr' }, basic, origin), 3000)).status).toBe(422);
+  expect((await local(request(statusPath, { authorization: bearer, host: 'external.invalid' }), 3000)).status).toBe(403);
+  expect((await local(request(qrPath, { authorization: bearer }), 3000)).status).toBe(404);
+  expect((await local(post(linkPath, { mode: 'qr' }, bearer, origin), 3000)).status).toBe(422);
   const localLink = { mode: 'code', phone: '15550123456', testOnly: true };
-  expect((await local(post(linkPath, localLink, basic, 'https://external.invalid'), 3000)).status).toBe(403);
-  expect((await local(post(linkPath, localLink, basic, origin), 3000)).status).toBe(202);
+  for (const [path, value] of [[linkPath, localLink], [unlinkPath, {}], [historyPath, { chatId: '15550123456@s.whatsapp.net' }]] as const) {
+    for (const from of [undefined, 'https://external.invalid']) {
+      expect((await local(post(path, value, bearer, from), 3000)).status).toBe(403);
+    }
+  }
+  expect(operations).toEqual([]);
+  expect((await local(post(linkPath, localLink, bearer, origin), 3000)).status).toBe(202);
   expect(operations).toEqual([['link', localLink]]);
 });
 
-test('API fails at construction without a correctly shaped credential', () => {
-  const { recorder } = fixture();
-  expect(() => gatewayHandler({ recorder, mode: { kind: 'api', token: 'too-short' } })).toThrow('GATEWAY_ADMIN_TOKEN');
+test('both configurations fail closed without a correctly shaped API access token', () => {
+  const { recorder, adminPage } = fixture();
+  for (const page of [undefined, adminPage]) {
+    for (const token of [undefined, '', 'too-short', 'x'.repeat(257), 'x'.repeat(32) + ' ']) {
+      expect(() => gatewayHandler({ recorder, token, adminPage: page })).toThrow('API_ACCESS_TOKEN');
+    }
+  }
 });

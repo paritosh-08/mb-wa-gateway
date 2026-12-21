@@ -1,10 +1,17 @@
 # Gateway API
 
-The gateway manages one linked WhatsApp device. A PromptQL bot can call the gateway through a custom HTTP integration. The local test page calls the same management routes with its existing local login. There is no separate role in the gateway.
+The gateway manages one linked WhatsApp device. A PromptQL bot can call the gateway through a custom HTTP integration. Every gateway runs the same management API. The optional local browser page prompts for the API access token and uses it to call that API. There is no separate role or login.
 
 ## Running the API
 
-The Docker target `gateway-api` starts the API without the browser page. Both modes use phone pairing codes only and share the same Chrome companion profile (`Chrome (Ubuntu)`). The gateway requests full history when it links, but WhatsApp decides what history to send. Set `GATEWAY_ADMIN_TOKEN` to a strong random value (for example, generate 32 random bytes as hex). Set the same `SUPABASE_URL` and `SUPABASE_SECRET_KEY` the recorder uses. Keep both secrets outside the image and logs. Put the service behind trusted HTTPS ingress. The container listens on port `3000` by default and uses `/data/wa-auth`; mount a protected, durable volume there, with only one running gateway using it. After a restart, the recorder automatically resumes a saved link. Stopping preserves the saved link; call the authenticated unlink endpoint to clear it. No database migration is needed for this API.
+The Docker target `gateway-api` starts the API without the browser page. Set `SUPABASE_URL` and `SUPABASE_SECRET_KEY` to the authorized Supabase project. Keep the service behind trusted HTTPS ingress and restrict who can reach it. The container listens on port `3000` by default. Mount a protected, durable volume at `/data/wa-auth`, with only one running gateway using it.
+
+Set `API_ACCESS_TOKEN` on every gateway, local or deployed. Use a different private random token for each instance. Generate it with `openssl rand -hex 32`. The server accepts 32 to 256 ASCII letters, digits, underscores or hyphens. Keep credentials out of images and logs.
+
+- **Upgrading a deployment:** Set `API_ACCESS_TOKEN` to the existing `GATEWAY_ADMIN_TOKEN` value to avoid changing clients. The new server does not read the old setting. Keep it available in your deployment secret manager if you need to roll back.
+- **Upgrading a local recorder:** Replace `ADMIN_PASSWORD` in `.env` with `API_ACCESS_TOKEN` and enter the token in the browser. For a rollback, the old version will still require `ADMIN_PASSWORD`.
+
+No database migration or saved-link change is needed for the upgrade. Both setups use phone pairing codes only and share the same Chrome companion profile (`Chrome (Ubuntu)`). The gateway requests full history when it links, but WhatsApp decides what history to send.
 
 For PromptQL, use a custom HTTP integration with the gateway HTTPS origin and API-key authentication. Enter the bearer credential through the secure connection form and configure server-side injection of `Authorization: Bearer <gateway token>`. Never put the secret in a literal static provider header. Do not put the token in bot messages, program arguments, or query strings. Anyone who can use that credential can call the management routes, including pairing and unlink. Share it only with people authorized to manage the linked device and archive capture. Require explicit PromptQL approval for link, unlink, history, and pairing-code retrieval. Do not auto-approve them via a wildcard that also covers status. The integration is not configured by this repository. The API does not grant access to archive rows or media and cannot send WhatsApp replies.
 
@@ -18,7 +25,7 @@ To stop a saved link from resuming, call `POST /api/v1/connection/unlink`. The a
 
 ## Routes
 
-All responses have `Cache-Control: no-store`. Under `/api/v1`, API-only mode requires the bearer token. `POST` requests require `Content-Type: application/json` and at most 2 KiB of JSON.
+All responses have `Cache-Control: no-store`. Every `/api/v1` request requires `Authorization: Bearer <API_ACCESS_TOKEN>`. With the local browser page enabled, requests must use the configured loopback host, and `POST` requests must include the matching HTTP `Origin` (for example, `http://127.0.0.1:3100`). `POST` requests also require `Content-Type: application/json` and at most 2 KiB of JSON. The local page itself is static and opens without a token; it cannot read or change the recorder until you enter the token.
 
 - **`GET /health`**: returns `{"status":"ok"}` without authentication. It only confirms the process responds. It does not check the WhatsApp link or Supabase.
 - **`GET /api/v1/status`**: returns the connection state (`idle`, `connecting`, `pairing`, `connected`, `disconnected`, or `error`) and recording counters, including failed writes and skipped media. It does not return a phone, pairing code, or QR payload. Counters are for the current recorder session, not a durable monitoring history.

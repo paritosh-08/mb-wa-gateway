@@ -7,7 +7,7 @@
     "bun": ">=1.5.0"
   },
   "scripts": {
-    "start": "bun run build && bun --env-file=.env src/server.ts",
+    "start": "bun run build && SERVE_ADMIN_UI=1 bun --env-file=.env src/server.ts",
     "test": "bun run build && bun test",
     "build": "bun scripts/build-assets.ts",
     "typecheck": "tsc --noEmit"

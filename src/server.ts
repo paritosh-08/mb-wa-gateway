@@ -8,23 +8,21 @@ import type { Logger } from './boundary.ts';
 
 if (import.meta.main) {
   process.umask(0o077);
-  const { port, advertisedPort, host, authDir, mode } = runtimeConfig(process.env);
+  const { port, advertisedPort, host, authDir, serveAdminUi } = runtimeConfig(process.env);
   const db = databaseConfig(process.env);
   const store = makeStore(db);
   const log: Logger = message => console.error(message);
   const recorder = makeRecorder({ makeSocket: whatsappFactory(authDir, log), store, hosted: db.hosted, log, recovery: savedWhatsAppLink(authDir) });
-  const handler = gatewayHandler({ recorder, log, mode: mode === 'api'
-    ? { kind: 'api', token: process.env.GATEWAY_ADMIN_TOKEN }
-    : {
-      kind: 'local', password: process.env.ADMIN_PASSWORD, advertisedPort,
-      page: await readFile(new URL('../dist/admin.html', import.meta.url)),
-    } });
+  const adminPage = serveAdminUi ? {
+    advertisedPort, html: await readFile(new URL('../dist/admin.html', import.meta.url)),
+  } : undefined;
+  const handler = gatewayHandler({ recorder, log, token: process.env.API_ACCESS_TOKEN, adminPage });
   const server = Bun.serve({
     hostname: host, port, maxRequestBodySize: 16 * 1024,
     idleTimeout: 30,
     fetch: (req, server) => handler(req, server.port ?? port),
   });
-  console.log(mode === 'local' ? `Recorder: http://127.0.0.1:${advertisedPort}` : `Gateway API listening on port ${port}.`);
+  console.log(serveAdminUi ? `Recorder: http://127.0.0.1:${advertisedPort}` : `Gateway API listening on port ${port}.`);
   let closing = false;
   async function close() {
     if (closing) return;

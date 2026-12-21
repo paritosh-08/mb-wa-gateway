@@ -13,8 +13,20 @@
   #result, #error { color: CanvasText; font-weight: 650; }
 </style>
 <h1>WhatsApp test recorder</h1>
+<section id="access" aria-labelledby="access-heading">
+  <h2 id="access-heading">Enter your API access token</h2>
+  <p>Use the <code>API_ACCESS_TOKEN</code> configured for this recorder. The page keeps it only until you lock the page or leave it.</p>
+  <form id="access-form" autocomplete="off">
+    <label for="token">API access token</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" required maxlength="256">
+    <button id="unlock" type="submit">Unlock</button>
+  </form>
+  <p id="access-error" role="status"></p>
+</section>
+<main id="controls" hidden>
+<button id="lock" type="button">Lock page</button>
 <p id="scope">Use a spare number with a test group and a test DM only. Linking can copy all available text from that number’s chats to the configured test database. This gateway never sends chat messages.</p>
-<p id="state" aria-live="polite">Loading status…</p>
+<p id="state" aria-live="polite"></p>
 <section aria-labelledby="pairing">
   <h2 id="pairing">1. Link a test number</h2>
   <label><input type="checkbox" id="test"> <span id="consent">I’m using a spare number and test chats only.</span></label>
@@ -31,4 +43,5 @@
   <label for="chat">Chat ID</label><input id="chat" autocomplete="off"> <button id="older">Request older text</button>
 </section>
 <p id="result" role="status"></p><p id="error" role="status"></p>
+</main>
 <!-- ADMIN_SCRIPT -->
