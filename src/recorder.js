@@ -1,15 +1,21 @@
 import { chatType, rowsFrom } from './messages.js';
 import { makeGroupSync } from './groups.js';
 import { dmMetadata, makeDmSync } from './dms.js';
-import { boundedMedia, getAttachment } from './media.js';
+import { getAttachment } from './media.js';
+import { makeMediaQueue, saveMedia } from './media-queue.js';
+
+const newStatus = connection => ({
+  connection, qr: null, code: null, historyBatches: 0, writeFailures: 0, groupSyncFailures: 0,
+  dmSyncFailures: 0, mediaFailures: 0, mediaSkipped: 0, mediaFailureReasons: {}, lastError: null,
+});
 
 export function makeRecorder({ makeSocket, store, log = console.error, hosted = false, relay }) {
   let current;
-  let state = { connection: 'idle', qr: null, code: null, historyBatches: 0, writeFailures: 0, groupSyncFailures: 0, dmSyncFailures: 0, mediaFailures: 0, lastError: null };
+  let state = newStatus('idle');
   let writes = Promise.resolve();
   let transition = false;
-  let mediaWrites = Promise.resolve();
-  let queuedMedia = 0;
+  let socketGeneration = 0;
+  const media = makeMediaQueue(item => saveMedia({ ...item, store, log }));
   let cleanup = Promise.resolve();
   let relayWork = Promise.resolve();
   let queuedRelayBatches = 0;
@@ -36,43 +42,32 @@ export function makeRecorder({ makeSocket, store, log = console.error, hosted = 
     }).finally(() => { queuedRelayBatches--; });
   }
 
-  function queueMedia(session, socket, jobs, written, status) {
-    for (const job of jobs) {
-      queuedMedia++;
-      mediaWrites = mediaWrites.then(async () => {
-        if (!await written || current !== session || session.socket !== socket) return;
-        if (!['pending', 'failed', 'skipped'].includes(await store.mediaStatus(job.row))) return;
-        if (current !== session || session.socket !== socket) return;
-        const bytes = await boundedMedia(job, socket.downloadMedia);
-        if (current !== session || session.socket !== socket) return;
-        await store.uploadMedia(job.path, job.row.media_mime, bytes);
-        await store.markMedia(job.row, { media_status: 'stored', media_path: job.path, media_size: bytes.length });
-      }).catch(async () => {
-        status.mediaFailures++;
-        log('Could not save a WhatsApp attachment.');
-        await store.markMedia(job.row, { media_status: 'failed' }).catch(() => {});
-      }).finally(() => { queuedMedia--; });
-    }
-  }
-
-  function capture(session, socket, event, source) {
-    if (current !== session || session.socket !== socket) return;
-    if (!event) return;
+  function capture(session, socket, channel, event, source) {
+    if (!channel.active() || !event) return;
     if (source !== 'live') state.historyBatches++;
-    const rows = rowsFrom(event.messages, source);
-    const jobs = [];
-    const seen = new Set(rows.map(row => JSON.stringify([row.chat_id, row.message_id])));
-    for (const message of event.messages) {
-      const job = getAttachment(message, source);
-      if (!job) continue;
-      const key = JSON.stringify([job.row.chat_id, job.row.message_id]);
+    const messages = event.messages ?? [];
+    const rows = rowsFrom(messages, source);
+    const seen = new Set(rows.map(rowKey));
+    const status = state;
+    let batch;
+    for (const message of messages) {
+      const attachment = getAttachment(message, source);
+      if (!attachment) continue;
+      const { row: fullRow, ...job } = attachment;
+      const key = rowKey(fullRow);
       if (seen.has(key)) continue;
       seen.add(key);
-      if (queuedMedia + jobs.length >= 16) {
-        job.row.media_status = 'skipped';
-        state.mediaFailures++;
-      } else jobs.push(job);
-      rows.push(job.row);
+      batch ??= Promise.withResolvers();
+      const { chat_id, message_id, media_kind, media_mime } = fullRow;
+      const result = media.add(`${channel.generation}:${key}`, {
+        job: { ...job, row: { chat_id, message_id, media_kind, media_mime } }, written: batch.promise,
+        active: channel.active, signal: channel.controller.signal, download: socket.downloadMedia, status,
+      }, source === 'live');
+      if (result === 'full') {
+        fullRow.media_status = 'skipped';
+        status.mediaSkipped++;
+      }
+      rows.push(fullRow);
     }
     // PostgREST requires a uniform column list within a bulk insert.
     for (const row of rows) {
@@ -82,7 +77,6 @@ export function makeRecorder({ makeSocket, store, log = console.error, hosted = 
     }
     let written;
     if (rows.length) {
-      const status = state;
       const identifyNew = Boolean(relay && !hosted && source === 'live' && status.connection === 'connected');
       const inserted = writes.then(async () => {
         const added = await store.writeRows(rows, { identifyNew });
@@ -96,7 +90,7 @@ export function makeRecorder({ makeSocket, store, log = console.error, hosted = 
       writes = written;
       if (identifyNew) queueRelay(session, socket, event, rows, inserted.then(result => result?.added), status);
     }
-    if (jobs.length) queueMedia(session, socket, jobs, written, state);
+    batch?.resolve(written);
     session.groups.observeMessages(rows, written);
     session.dms.observe(dmMetadata({
       chats: event.chats, contacts: event.contacts, mappings: event.lidPnMappings,
@@ -116,10 +110,13 @@ export function makeRecorder({ makeSocket, store, log = console.error, hosted = 
       await socket.close();
       throw new Error('A saved link exists. Reconnect it or unlink it first.');
     }
-    socket.on('messages.upsert', event => capture(session, socket, event, event.type === 'notify' && !event.requestId ? 'live' : 'history'));
-    socket.on('messaging-history.set', event => capture(session, socket, event, socket.isOnDemand(event) ? 'on_demand' : 'history'));
     const status = state;
-    const active = () => current === session && session.socket === socket;
+    const controller = new AbortController();
+    session.mediaController = controller;
+    const active = () => current === session && session.socket === socket && !controller.signal.aborted;
+    const channel = { generation: ++socketGeneration, controller, active };
+    socket.on('messages.upsert', event => capture(session, socket, channel, event, event.type === 'notify' && !event.requestId ? 'live' : 'history'));
+    socket.on('messaging-history.set', event => capture(session, socket, channel, event, socket.isOnDemand(event) ? 'on_demand' : 'history'));
     const groups = makeGroupSync({ socket, store, active, recordedOnly: hosted, onFailure: () => {
       status.groupSyncFailures++;
       log('Could not sync WhatsApp group metadata.');
@@ -143,6 +140,7 @@ export function makeRecorder({ makeSocket, store, log = console.error, hosted = 
         state.lastError = null;
         session.groups?.initial();
       } else if (update.connection === 'close') {
+        controller.abort();
         state.qr = state.code = null;
         if (socket.isRestart(update) && session.restarts++ === 0) {
           state.connection = 'connecting';
@@ -181,6 +179,7 @@ export function makeRecorder({ makeSocket, store, log = console.error, hosted = 
     Promise.resolve().then(() => { if (current === session) return socket.connect(); }).catch(() => {
       // A connection.update close handles the normal failure and pairing restart.
       if (current !== session || session.socket !== socket || session.restarts > 0 && mode !== 'restart') return;
+      controller.abort();
       current = undefined;
       cleanup = closeSocket(socket).catch(() => log('Could not close WhatsApp session cleanly.'));
       state.connection = 'error';
@@ -196,7 +195,7 @@ export function makeRecorder({ makeSocket, store, log = console.error, hosted = 
   }
 
   return {
-    status: () => ({ ...state, hosted }),
+    status: () => ({ ...state, mediaFailureReasons: { ...state.mediaFailureReasons }, hosted }),
     async link({ mode, phone, testOnly, cloudCapture }) {
       const confirmed = hosted ? cloudCapture === true : testOnly === true;
       if (!confirmed || !['qr', 'code', 'resume'].includes(mode)) throw new Error(hosted ? 'Confirm this capture of new and available past DMs and group messages to your Supabase project is authorized and choose a method.' : 'Confirm this is a spare test number and choose a linking method.');
@@ -204,13 +203,14 @@ export function makeRecorder({ makeSocket, store, log = console.error, hosted = 
       if (current || transition) throw new Error('A link or link attempt is already active.');
       const session = { phone: mode === 'code' ? phone : undefined, restarts: 0 };
       current = session;
-      state = { connection: 'connecting', qr: null, code: null, historyBatches: 0, writeFailures: 0, groupSyncFailures: 0, dmSyncFailures: 0, mediaFailures: 0, lastError: null };
+      state = newStatus('connecting');
       transition = true;
       try {
         await cleanup;
         await attach(session, mode);
       } catch (error) {
         current = undefined;
+        session.mediaController?.abort();
         state.connection = 'error';
         await closeSocket(session.socket).catch(() => {});
         throw error;
@@ -223,6 +223,7 @@ export function makeRecorder({ makeSocket, store, log = console.error, hosted = 
       transition = true;
       const previous = current;
       current = undefined;
+      previous?.mediaController?.abort();
       state.connection = 'idle';
       state.qr = state.code = null;
       state.lastError = null;
@@ -259,11 +260,12 @@ export function makeRecorder({ makeSocket, store, log = console.error, hosted = 
     async close() {
       const previous = current;
       current = undefined;
+      previous?.mediaController?.abort();
       await cleanup;
       await previous?.starting;
       await closeSocket(previous?.socket);
-      await Promise.all([writes, mediaWrites, relayWork, previous?.groups?.drain(), previous?.dms?.drain()]);
+      await Promise.all([writes, media.drain(), relayWork, previous?.groups?.drain(), previous?.dms?.drain()]);
     },
-    drain: async () => { await Promise.all([writes, mediaWrites, relayWork, current?.groups?.drain(), current?.dms?.drain()]); },
+    drain: async () => { await Promise.all([writes, media.drain(), relayWork, current?.groups?.drain(), current?.dms?.drain()]); },
   };
 }
