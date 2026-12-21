@@ -10,15 +10,21 @@ export const linkInput = z.discriminatedUnion('mode', [
 ]);
 export const olderInput = z.strictObject({ chatId: chatIdSchema });
 export type Link = z.infer<typeof linkInput>;
-export type ControlFailure = 'link_confirmation' | 'phone' | 'link_active' | 'no_saved_link' | 'saved_link' |
+export type ControlFailure = 'link_confirmation' | 'phone' | 'link_active' | 'no_saved_link' | 'saved_link' | 'revoked_link' |
   'transition' | 'chat_id' | 'not_connected' | 'history_pending' | 'no_anchor' | 'link_changed';
 export class ControlError extends Error {
   constructor(readonly reason: ControlFailure, message: string) { super(message); }
 }
 
+export const disconnectKind = z.enum(['restart_required', 'transient', 'revoked', 'replaced', 'terminal', 'unknown']);
+export type DisconnectKind = z.infer<typeof disconnectKind>;
+export const recoveryFailure = z.enum(['retry_exhausted', 'resume_failed', 'saved_link_unreadable', 'recovery_blocked']);
+export const disconnectStatus = z.union([disconnectKind, recoveryFailure]);
+export type DisconnectStatus = z.infer<typeof disconnectStatus>;
+
 export const connection = z.enum(['idle', 'connecting', 'connected', 'pairing', 'disconnected', 'error']);
 export const gatewayStatus = z.object({
-  connection, hosted: z.boolean(), lastError: z.string().nullable(),
+  connection, disconnectReason: disconnectStatus.nullable().optional(), hosted: z.boolean(), lastError: z.string().nullable(),
   historyBatches: z.number(), writeFailures: z.number(), groupSyncFailures: z.number(), dmSyncFailures: z.number(),
   mediaFailures: z.number(), mediaSkipped: z.number(),
 });

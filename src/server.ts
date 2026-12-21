@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { makeStore } from './store.ts';
 import { makeRecorder } from './recorder.ts';
-import { whatsappFactory } from './whatsapp.ts';
+import { savedWhatsAppLink, whatsappFactory } from './whatsapp.ts';
 import { databaseConfig, runtimeConfig } from './config.ts';
 import { gatewayHandler } from './gateway-api.ts';
 import type { Logger } from './boundary.ts';
@@ -12,7 +12,7 @@ if (import.meta.main) {
   const db = databaseConfig(process.env);
   const store = makeStore(db);
   const log: Logger = message => console.error(message);
-  const recorder = makeRecorder({ makeSocket: whatsappFactory(authDir, log), store, hosted: db.hosted, log });
+  const recorder = makeRecorder({ makeSocket: whatsappFactory(authDir, log), store, hosted: db.hosted, log, recovery: savedWhatsAppLink(authDir) });
   const handler = gatewayHandler({ recorder, log, mode: mode === 'api'
     ? { kind: 'api', token: process.env.GATEWAY_ADMIN_TOKEN }
     : {
@@ -39,4 +39,5 @@ if (import.meta.main) {
   }
   process.once('SIGINT', close);
   process.once('SIGTERM', close);
+  await recorder.resumeOnStartup();
 }

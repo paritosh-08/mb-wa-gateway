@@ -1,14 +1,14 @@
 # MediBuddy WhatsApp gateway — local development
 
-Docker Compose runs the recorder on your machine. It goes through one Supabase API for PostgreSQL and private media, locally or in a hosted Supabase project. Starting the stack does not connect to WhatsApp, deploy anything, or send messages.
+Docker Compose runs the recorder on your machine. It goes through one Supabase API for PostgreSQL and private media, locally or in a hosted Supabase project. Starting the stack automatically reconnects a saved WhatsApp link. Without one, it stays idle until you pair a test number. The recorder does not deploy anything or send chat messages.
 
 ## Run locally
 
 Install [just](https://just.systems) and Docker with Compose. Run `just` to see the available commands. Docker supplies Bun for the services.
 
 1. In this directory, copy `.env.example` to `.env` **only if `.env` does not already exist**. Set `ADMIN_PASSWORD` (16+ characters; don't paste it in chat). No Supabase credentials are needed. Local mode ignores any `SUPABASE_URL` and `SUPABASE_SECRET_KEY` in `.env` so it cannot write to your hosted project.
-2. Run `just up` and open `http://127.0.0.1:3100` (or the port you set with `PORT`). Sign in as `admin` with `ADMIN_PASSWORD`. Use a spare test number; linking and reconnecting are manual.
-3. Run `just down` to stop the stack and keep its data.
+2. Run `just up` and open `http://127.0.0.1:3100` (or the port you set with `PORT`). Sign in as `admin` with `ADMIN_PASSWORD`. Use a spare test number. The initial link still requires a pairing code.
+3. Run `just down` to stop the stack and keep its link and data. To stop the link from resuming on the next start, use Unlink in the admin UI, which calls the authenticated gateway API.
 
 To start over, run `just down-purge` and type `purge` at the prompt. This stops the local Compose stack and permanently deletes its database (messages and labels), private media, and saved WhatsApp link. It does not touch `.env`, host `.wa-auth/` directories, the separate hosted recorder, or hosted Supabase. The next `just up` starts empty and needs a new link. Purging does not revoke the device on your phone. To revoke it, unlink in the admin UI before purging or remove the device from WhatsApp's Linked Devices list afterward.
 
@@ -47,7 +47,7 @@ Before you link for hosted storage, confirm you're authorized to store the numbe
 
 ## API-only mode
 
-The local test page calls the same [gateway API](docs/gateway-api.md) as a future PromptQL HTTP integration. Use the Docker target `gateway-api` for API-only mode; it exposes no browser page. Both modes link with a phone pairing code. Nothing about `just up` or `just up-hosted` switches those local commands to API-only mode.
+The local test page calls the same [gateway API](docs/gateway-api.md) as a future PromptQL HTTP integration. Use the Docker target `gateway-api` for API-only mode; it exposes no browser page. Both modes link with a phone pairing code. [Saved-link recovery](docs/gateway-api.md#saved-link-recovery) runs at startup in both modes. `just up` and `just up-hosted` still use the local browser recorder.
 
 ## Tests
 

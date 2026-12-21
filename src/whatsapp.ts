@@ -1,12 +1,13 @@
 import makeWASocket, { Browsers, DisconnectReason, downloadMediaMessage, proto, useMultiFileAuthState } from 'baileys';
 import pino from 'pino';
-import { mkdir, chmod, rm } from 'node:fs/promises';
+import { mkdir, chmod, rm, readFile, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { DisconnectKind } from './control.ts';
+import type { SavedLink } from './recovery.ts';
 import { z } from 'zod';
 import type { Socket, SocketFactory } from './recorder.ts';
 import { errorMetadata } from './boundary.ts';
 import type { Logger } from './boundary.ts';
-
-const disconnect = z.object({ lastDisconnect: z.object({ error: errorMetadata }).optional() });
 
 export const whatsappSocketProfile = {
   browser: Browsers.ubuntu('Chrome'),
@@ -29,6 +30,50 @@ export function pairingFailure(error: unknown) {
     case 503: return 'service_unavailable';
     default: return 'unknown';
   }
+}
+
+const disconnect = z.object({ lastDisconnect: z.object({ error: errorMetadata }).optional() });
+
+export function classifyDisconnect(update: unknown): DisconnectKind {
+  switch (disconnect.safeParse(update).data?.lastDisconnect?.error.output?.statusCode) {
+    case DisconnectReason.restartRequired: return 'restart_required';
+    case DisconnectReason.loggedOut: return 'revoked';
+    case DisconnectReason.connectionReplaced: return 'replaced';
+    case DisconnectReason.connectionLost:
+    case DisconnectReason.connectionClosed:
+    case DisconnectReason.unavailableService: return 'transient';
+    case DisconnectReason.badSession:
+    case DisconnectReason.forbidden:
+    case DisconnectReason.multideviceMismatch: return 'terminal';
+    default: return 'unknown';
+  }
+}
+
+const savedCredentials = z.object({ registered: z.boolean() });
+async function absentOnEnoent<T>(operation: () => Promise<T>): Promise<T | undefined> {
+  try { return await operation(); }
+  catch (error) {
+    if (errorMetadata.safeParse(error).data?.code !== 'ENOENT') throw error;
+    return undefined;
+  }
+}
+
+export function savedWhatsAppLink(authDir: string) {
+  const marker = join(authDir, '.recovery-revoked');
+  const revoked = async () => Boolean(await absentOnEnoent(() => stat(marker)));
+  return {
+    revoked,
+    async savedLink(): Promise<SavedLink> {
+      if (await revoked()) return 'blocked';
+      const contents = await absentOnEnoent(() => readFile(join(authDir, 'creds.json'), 'utf8'));
+      if (contents === undefined) return 'absent';
+      const input: unknown = JSON.parse(contents);
+      return savedCredentials.parse(input).registered ? 'saved' : 'absent';
+    },
+    // Keep the existing Baileys files readable by old versions. This marker
+    // prevents a rejected saved link from being resumed on the next boot.
+    blockRevoked: () => writeFile(marker, '', { mode: 0o600 }),
+  };
 }
 
 export function whatsappFactory(authDir: string, log: Logger = () => {}): SocketFactory {
@@ -70,7 +115,7 @@ export function whatsappFactory(authDir: string, log: Logger = () => {}): Socket
       listGroups: () => socket.groupFetchAllParticipating(),
       groupMetadata: id => socket.groupMetadata(id),
       isOnDemand: event => Boolean(event.peerDataRequestSessionId) || event.syncType === proto.HistorySync.HistorySyncType.ON_DEMAND,
-      isRestart: update => disconnect.safeParse(update).data?.lastDisconnect?.error.output?.statusCode === DisconnectReason.restartRequired,
+      classifyDisconnect,
     };
   }
   makeSocket.clearAuth = () => rm(authDir, { recursive: true, force: true });

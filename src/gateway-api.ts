@@ -16,7 +16,7 @@ const failure = (status: number, reason: string, error: string, extra?: Record<s
 const notFound = () => failure(404, 'not_found', 'Not found.');
 const controlStatus: Record<ControlFailure, number> = {
   link_confirmation: 422, phone: 422, chat_id: 422,
-  link_active: 409, no_saved_link: 409, saved_link: 409, transition: 409,
+  link_active: 409, no_saved_link: 409, saved_link: 409, revoked_link: 409, transition: 409,
   not_connected: 409, history_pending: 409, no_anchor: 404, link_changed: 409,
 };
 

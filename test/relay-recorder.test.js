@@ -24,7 +24,7 @@ async function fixture(t) {
       const socket = new EventEmitter();
       Object.assign(socket, {
         registered: () => false, connect: async () => {}, close: async () => {}, flushAuth: async () => {},
-        isOnDemand: () => false, isRestart: () => false, listGroups: async () => ({}), groupMetadata: async () => null,
+        isOnDemand: () => false, classifyDisconnect: () => 'unknown', listGroups: async () => ({}), groupMetadata: async () => null,
       });
       const store = {
         async writeRows(rows, { identifyNew = false } = {}) {
