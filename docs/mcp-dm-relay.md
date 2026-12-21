@@ -22,23 +22,9 @@ Each stored PAT is bound to the MCP URL on which it was verified. The gateway re
 
 1. In PromptQL, create a service account for this DM and mint a PAT with only the `mcp` scope. Add that service account to the intended existing private, roomless bot. Do not grant it access to unrelated data or other relay bots.
 2. Use the management API over trusted HTTPS with `Authorization: Bearer <API_ACCESS_TOKEN>` and `Content-Type: application/json` for POST requests. Supply the service account ID and its PAT from your secret store. Do not paste a PAT into chat, store it in the repository, use it as the management bearer, or put it in a URL.
-3. `POST /api/v1/relay/dms/enable` takes `account`, `peer`, `botId`, `serviceAccountId`, and `mcpToken`. `account` is the phone number of the actively linked WhatsApp account; `peer` is the other person's phone number. Supply both as international digits including the country code, with an optional leading `+` and no separators. The gateway normalizes them to a leading `+`. It rejects enable if the supplied account number is not the current link or the link changes before registration finishes. Do not supply a WhatsApp address or opaque ID. The gateway checks that the PAT can read the specified bot through MCP. MCP does not expose the token owner, exact scope, or bot visibility. Verify those in PromptQL before enabling. Reserve the bot for this DM: do not post into it from other surfaces, schedule runs, share it, or move it to a room while relay is enabled. The same bot, service account, or PAT cannot be shared by active DMs.
+3. Use [the gateway API reference](gateway-api.md#dm-relay-controls) to enable the DM by phone number. The gateway checks whether the PAT can read the bot through MCP, but cannot see the PAT owner, exact scope, or bot visibility. Verify those in PromptQL before enabling. Reserve the bot for this DM: do not post into it from other surfaces, schedule runs, share it, or move it to a room while relay is enabled.
 
-Example body shape. Replace these synthetic IDs and supply the actual PAT from your secret store:
-
-```json
-{
-  "account": "+15550101001",
-  "peer": "+15550101002",
-  "botId": "f451c313-300d-4998-967e-2e7476e36cfb",
-  "serviceAccountId": "64e44b1d-3c48-428a-a8ef-c1c9aa57f776",
-  "mcpToken": "<service-account MCP PAT>"
-}
-```
-
-- `GET /api/v1/relay/dms` lists active registrations using phone numbers, not internal WhatsApp addresses. Responses never contain a PAT, only registration metadata including a non-secret token fingerprint.
-- `POST /api/v1/relay/dms/credential/rotate` takes `account`, `peer`, and the replacement `mcpToken` for the **same** service account. It cannot enable a disabled DM. A successful replacement stops further use of the old token and keeps the saved MCP response cursor. If an outbound call was already accepted or returned an unknown result, the gateway does not replay it. After success, revoke the old PAT in PromptQL.
-- `POST /api/v1/relay/dms/disable` takes `account` and `peer`; it stops the route and removes its stored PAT. It does not revoke the PAT in PromptQL or delete messages already relayed. To reassign a DM, disable it first and then enable with the new private bot and service account. A changed registration does not replay history.
+Use the same reference to list registrations, rotate a PAT for the same service account, or disable a DM. After rotating or disabling, revoke the old PAT in PromptQL. To reassign a DM, disable it first, then enable it with the new bot and service account. Reassignment does not replay history.
 
 ## What crosses the relay
 
