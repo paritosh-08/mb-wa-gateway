@@ -9,6 +9,29 @@ import type { Socket, SocketFactory } from './recorder.ts';
 import { errorMetadata } from './boundary.ts';
 import type { Logger } from './boundary.ts';
 
+export const whatsappSocketProfile = {
+  browser: Browsers.ubuntu('Chrome'),
+  syncFullHistory: true,
+};
+
+// Reports a safe category, not the provider message or pairing data.
+// Baileys uses numeric `data` for server replies and Boom status for transport errors.
+const pairingRejection = z.object({ data: z.number().int() });
+export function pairingFailure(error: unknown) {
+  const rejected = pairingRejection.safeParse(error).data?.data;
+  const status = errorMetadata.safeParse(error).data?.output?.statusCode;
+  switch (rejected ?? status) {
+    case 400: return 'bad_request';
+    case 401:
+    case 403: return 'not_authorized';
+    case 408: return 'timed_out';
+    case 428: return 'connection_closed';
+    case 429: return 'rate_limited';
+    case 503: return 'service_unavailable';
+    default: return 'unknown';
+  }
+}
+
 const disconnect = z.object({ lastDisconnect: z.object({ error: errorMetadata }).optional() });
 
 export function classifyDisconnect(update: unknown): DisconnectKind {
@@ -61,8 +84,7 @@ export function whatsappFactory(authDir: string, log: Logger = () => {}): Socket
     const socket = makeWASocket({
       auth: state,
       logger: pino({ level: 'silent' }),
-      browser: Browsers.windows('Desktop'),
-      syncFullHistory: true,
+      ...whatsappSocketProfile,
       shouldSyncHistoryMessage: () => true,
       markOnlineOnConnect: false,
       autoConnect: false,
@@ -80,7 +102,13 @@ export function whatsappFactory(authDir: string, log: Logger = () => {}): Socket
       registered: () => Boolean(state.creds.registered),
       close: () => socket.end(undefined),
       logout: () => socket.logout(),
-      requestCode: phone => socket.requestPairingCode(phone),
+      requestCode: async phone => {
+        try { return await socket.requestPairingCode(phone); }
+        catch (error) {
+          log(`WhatsApp pairing code request failed: ${pairingFailure(error)}.`);
+          throw error;
+        }
+      },
       flushAuth: () => pendingAuth,
       fetchHistory: (...args) => socket.fetchMessageHistory(...args),
       downloadMedia: (message, signal) => downloadMediaMessage(message, 'stream', { options: { signal } }),
