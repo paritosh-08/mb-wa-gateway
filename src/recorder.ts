@@ -18,6 +18,8 @@ import { makeMediaQueue, saveMedia } from './media-queue.ts';
 
 import { recoveryDelay, retryDelay, stableConnectionMs } from './recovery.ts';
 import type { Recovery } from './recovery.ts';
+import type { ConfiguredRelay } from './relay-runtime.ts';
+import type { OutboundPost } from './relay-artifacts.ts';
 
 type Active = () => boolean;
 export type Socket = GroupSocket & {
@@ -25,6 +27,9 @@ export type Socket = GroupSocket & {
   connect: () => Promise<void>; registered: () => boolean; close: () => Promise<void>;
   logout: () => Promise<void>; requestCode: (phone: string) => Promise<string>; flushAuth: () => Promise<void>;
   fetchHistory: (count: number, key: { id: string; remoteJid: string; fromMe?: boolean }, timestamp: number) => Promise<unknown>;
+  relayAccount?: () => string | undefined;
+  relayPeerPhone?: (address: string) => Promise<string | undefined>;
+  relaySend?: (address: string, expectedPhone: string, content: OutboundPost, authorized: () => Promise<boolean>) => Promise<unknown>;
   downloadMedia: DownloadMedia; isOnDemand: (event: MessageBatch) => boolean; classifyDisconnect: (update: unknown) => DisconnectKind;
 };
 export type SocketFactory = (() => Promise<Socket>) & { clearAuth: () => Promise<void> };
@@ -50,7 +55,7 @@ const newStatus = (connection: Status['connection']): Status => ({
   dmSyncFailures: 0, mediaFailures: 0, mediaSkipped: 0, mediaFailureReasons: {}, lastError: null,
 });
 
-export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false, relay, recovery, now = Date.now }: { makeSocket: SocketFactory; store: Store; log?: Logger; hosted?: boolean; relay?: Relay; recovery?: Recovery; now?: () => number }) {
+export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false, relay, dmRelay, recovery, now = Date.now }: { makeSocket: SocketFactory; store: Store; log?: Logger; hosted?: boolean; relay?: Relay; dmRelay?: ConfiguredRelay; recovery?: Recovery; now?: () => number }) {
   let current: Session | undefined;
   let state = newStatus('idle');
   let writes = Promise.resolve(false);
@@ -234,7 +239,17 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
         if (parsed.success) use(parsed.data); else invalidEvent();
       });
     }
-    listen('messages.upsert', messageBatch, event => capture(session, socket, channel, event, event.type === 'notify' && !event.requestId ? 'live' : 'history', groups, dms));
+    let feed: ReturnType<ConfiguredRelay['feed']> | undefined;
+    const connected = () => active() && state.connection === 'connected';
+    listen('messages.upsert', messageBatch, event => {
+      capture(session, socket, channel, event, event.type === 'notify' && !event.requestId ? 'live' : 'history', groups, dms);
+      if (!feed || !dmRelay || !connected()) return;
+      void dmRelay.ingress({ event, account: socket.relayAccount?.(), signal: controller.signal,
+        current: id => connected() && socket.relayAccount?.() === id, submit: feed.submit, peerPhone: socket.relayPeerPhone,
+      }).then(results => {
+        for (const result of results) if (result !== 'posted' && result !== 'duplicate' && result !== 'not-authorized') log(`DM relay ingress: ${result}.`);
+      }).catch(() => log('DM relay could not process an inbound event.'));
+    });
     listen('messaging-history.set', messageBatch, event => capture(session, socket, channel, event, socket.isOnDemand(event) ? 'on_demand' : 'history', groups, dms));
     listen('groups.upsert', entries, groups.added);
     listen('groups.update', entries, groups.updated);
@@ -255,6 +270,15 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
         state.pairingCode = null;
         state.lastError = null;
         groups.initial();
+        const account = socket.relayAccount?.(), send = socket.relaySend, peerPhone = socket.relayPeerPhone;
+        if (!feed && dmRelay && account && send && peerPhone) {
+          feed = dmRelay.feed({ account, signal: controller.signal, current: () => connected() && socket.relayAccount?.() === account, send, peerPhone });
+          const tick = () => { void feed?.tick().catch(() => log('DM relay polling failed.')); };
+          const timer = setInterval(tick, 3_000);
+          timer.unref();
+          controller.signal.addEventListener('abort', () => clearInterval(timer), { once: true });
+          tick();
+        }
       } else if (update.connection === 'close') {
         disconnect(session, socket, status, socket.classifyDisconnect(raw), mode, openedAt);
       }
@@ -283,6 +307,11 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
   }
 
   return {
+    relayLink(account: string) {
+      const session = current, socket = session?.socket;
+      const linked = () => current === session && session?.socket === socket && state.connection === 'connected' && socket?.relayAccount?.() === account;
+      return linked() ? linked : undefined;
+    },
     status() {
       const { pairingCode, ...status } = state;
       const code = pairingCode && now() - pairingCode.issuedAt < PAIRING_DISPLAY_MS ? pairingCode.value : null;

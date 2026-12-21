@@ -19,7 +19,7 @@ export PGSSLMODE=require PGCONNECT_TIMEOUT=10
 err=$(mktemp)
 trap 'rm -f "$err"' EXIT
 # Keep the connection string and server diagnostics out of command output.
-# A single transaction rolls back both migrations on any error.
+# A single transaction rolls back all migrations on any error.
 if psql -X -w -q -d "$uri" --single-transaction -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate -f - > /dev/null 2>"$err" <<'SQL'
 select pg_advisory_xact_lock(1845147967, 734281);
 do $preflight$
@@ -39,10 +39,11 @@ end
 $preflight$;
 \i /migrations/20261216000400_wa_gateway_baseline.sql
 \i /migrations/20261216000500_wa_private_media.sql
+\i /migrations/20261221000100_wa_relay.sql
 notify pgrst, 'reload schema';
 SQL
 then
-  echo 'Applied both gateway migrations.'
+  echo 'Applied the gateway migrations.'
 else
   code=$?
   if [ "$code" -eq 2 ]; then

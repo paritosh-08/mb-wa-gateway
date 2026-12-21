@@ -1,4 +1,5 @@
-import makeWASocket, { Browsers, DisconnectReason, downloadMediaMessage, proto, useMultiFileAuthState } from 'baileys';
+import makeWASocket, { Browsers, DisconnectReason, downloadMediaMessage, jidNormalizedUser, proto, useMultiFileAuthState } from 'baileys';
+import type { AnyMessageContent } from 'baileys';
 import pino from 'pino';
 import { mkdir, chmod, rm, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -8,6 +9,7 @@ import { z } from 'zod';
 import type { Socket, SocketFactory } from './recorder.ts';
 import { errorMetadata } from './boundary.ts';
 import type { Logger } from './boundary.ts';
+import { phoneFromWhatsApp, relayAddress } from './relay-address.ts';
 
 export const whatsappSocketProfile = {
   browser: Browsers.ubuntu('Chrome'),
@@ -32,6 +34,7 @@ export function pairingFailure(error: unknown) {
   }
 }
 
+const waSendReceipt = z.object({ key: z.object({ id: z.string().min(1) }) });
 const disconnect = z.object({ lastDisconnect: z.object({ error: errorMetadata }).optional() });
 
 export function classifyDisconnect(update: unknown): DisconnectKind {
@@ -96,6 +99,12 @@ export function whatsappFactory(authDir: string, log: Logger = () => {}): Socket
       pendingAuth = pendingAuth.catch(() => {}).then(saveCreds);
       pendingAuth.catch(() => log('WhatsApp session state could not be saved.'));
     });
+    async function relayPeerPhone(address: string) {
+      const direct = phoneFromWhatsApp(address);
+      if (direct) return direct;
+      if (!relayAddress.safeParse(address).success || !address.endsWith('@lid')) return undefined;
+      return phoneFromWhatsApp(await socket.signalRepository.lidMapping.getPNForLID(address));
+    }
     return {
       on: (event, handler) => socket.ev.on(event, handler),
       connect: () => socket.connect(),
@@ -110,6 +119,28 @@ export function whatsappFactory(authDir: string, log: Logger = () => {}): Socket
         }
       },
       flushAuth: () => pendingAuth,
+      relayAccount: () => phoneFromWhatsApp(jidNormalizedUser(socket.user?.id)),
+      relayPeerPhone,
+      async relaySend(peer, expectedPhone, { text, files }, authorized) {
+        const [first, ...rest] = files;
+        const send = async (content: AnyMessageContent) => {
+          if (!await authorized() || await relayPeerPhone(peer) !== expectedPhone || !await authorized() || await relayPeerPhone(peer) !== expectedPhone) return false;
+          const receipt = await socket.sendMessage(peer, content);
+          return waSendReceipt.safeParse(receipt).success;
+        };
+        // Preserve longer posts rather than truncate them to the caption limit.
+        const useCaption = first && text.length <= 1_024;
+        if (!useCaption && text) {
+          // Do not fetch a bot-supplied URL to build an outbound preview.
+          if (!await send({ text, linkPreview: null })) return { kind: 'delivery-unknown' };
+        }
+        if (first && !await send({ document: first.bytes, mimetype: first.mimeType, fileName: first.fileName,
+          caption: useCaption ? text || undefined : undefined })) return { kind: 'delivery-unknown' };
+        for (const file of rest) {
+          if (!await send({ document: file.bytes, mimetype: file.mimeType, fileName: file.fileName })) return { kind: 'delivery-unknown' };
+        }
+        return { kind: 'sent' };
+      },
       fetchHistory: (...args) => socket.fetchMessageHistory(...args),
       downloadMedia: (message, signal) => downloadMediaMessage(message, 'stream', { options: { signal } }),
       listGroups: () => socket.groupFetchAllParticipating(),
