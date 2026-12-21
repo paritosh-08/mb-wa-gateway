@@ -19,19 +19,24 @@ const batchSchema = z.object({
   messages: z.array(z.unknown()).max(64),
 });
 const absent = z.nullish(z.never());
+const neutral = z.literal(0).nullish();
+const off = z.literal(false).nullish();
+const messageContextInfo = z.object({ messageAddOnDurationInSecs: neutral, messageAddOnExpiryType: neutral,
+  limitSharing: absent, limitSharingV2: absent }).nullish();
 const packetSchema = z.object({
   key: z.object({ remoteJid: dm, fromMe: z.literal(false), id, participant: z.nullish(z.literal('')) }),
   message: z.union([
-    z.object({ conversation: relayText }).strict(),
+    z.object({ conversation: relayText, messageContextInfo }).strict().transform(({ conversation }) => ({ conversation })),
     // Retain only new text from ordinary previews/quotes. Never unwrap a payload.
-    z.object({ extendedTextMessage: z.object({
-      text: relayText, viewOnce: z.boolean().nullish().refine(value => value !== true),
-      contextInfo: z.object({ expiration: z.literal(0).nullish(), ephemeralSettingTimestamp: absent,
+    z.object({ messageContextInfo, extendedTextMessage: z.object({
+      text: relayText, viewOnce: off,
+      contextInfo: z.object({ expiration: neutral, ephemeralSettingTimestamp: absent,
         ephemeralSharedSecret: absent, disappearingMode: absent }).nullish(),
-    }).transform(({ text }) => ({ text })) }).strict(),
+    }).transform(({ text }) => ({ text })) }).strict().transform(({ extendedTextMessage }) => ({ extendedTextMessage })),
   ]),
   messageTimestamp: wireNumber,
-  ephemeralStartTimestamp: absent, ephemeralDuration: absent, ephemeralOffToOn: absent, keepInChat: absent,
+  ephemeralStartTimestamp: absent, ephemeralExpirationTimestamp: absent, ephemeralDuration: neutral,
+  ephemeralOffToOn: off, ephemeralOutOfSync: off, keepInChat: absent, isGroupHistoryMessage: off,
 });
 export const askHandle = z.object({ botId, eventId }).strict();
 const askOutcome = z.discriminatedUnion('kind', [

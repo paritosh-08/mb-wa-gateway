@@ -24,7 +24,7 @@ function setup(runtime: 'hydra' | 'v1' | null, data: { events?: unknown[], bodie
       case 'RelayBoundary': return Response.json({ data: { threads_v2_by_pk: { thread_id: id, agent_version: runtime, room_id: null, visibility: data.visibility ?? 'PRIVATE', deleted_at: null } } });
       case 'RelayPage': {
         expect(variables.kind).toBe(runtime === 'hydra' ? 'AgentChatMessage' : 'AgentMessage');
-        expect(query).toContain('event_data: {_has_key: $kind}');
+        expect(query).toContain('event_data: {_has_key: $kind}, is_chat_visible: {_eq: true}');
         return Response.json({ data: { thread_events: data.events ?? [] } });
       }
       case 'RelaySource': return Response.json({ data: { thread_events: [event('6', { UserChatMessage: { message_id: quoted } })] } });

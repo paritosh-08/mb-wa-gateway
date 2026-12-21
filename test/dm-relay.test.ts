@@ -44,7 +44,10 @@ test('unconsented, alias, self, own, group, historical, disappearing and nontext
     event(packet('group', '1111@g.us'), packet('self', account), packet('other', '9999@lid'),
       { ...p, key: { ...p.key, remoteJid: '2222@lid', remoteJidAlt: bob.peer } },
       { ...p, key: { ...p.key, fromMe: true } }, { ...p, key: { ...p.key, fromMe: undefined } },
-      { ...p, ephemeralDuration: 86400 }, { ...p, ephemeralStartTimestamp: 1 }, { ...p, keepInChat: {} },
+      { ...p, ephemeralDuration: 86400 }, { ...p, ephemeralStartTimestamp: 1 }, { ...p, ephemeralExpirationTimestamp: 1 }, { ...p, keepInChat: {} },
+      { ...p, isGroupHistoryMessage: true },
+      packet('sharing', alice.peer, { conversation: 'no', messageContextInfo: { limitSharing: {} } }),
+      packet('duration', alice.peer, { conversation: 'no', messageContextInfo: { messageAddOnDurationInSecs: 100 } }),
       packet('expiration', alice.peer, { extendedTextMessage: { text: 'no', contextInfo: { expiration: 86400 } } }),
       packet('mode', alice.peer, { extendedTextMessage: { text: 'no', contextInfo: { disappearingMode: {} } } }),
       packet('view', alice.peer, { extendedTextMessage: { text: 'no', viewOnce: true } }),
@@ -64,9 +67,11 @@ test('unconsented, alias, self, own, group, historical, disappearing and nontext
 
 test('relays fresh extended text but strips embedded quote and link preview fields', async () => {
   const f = fixture();
-  expect(await f.run(event(packet('extended', alice.peer, { extendedTextMessage: { text: 'new text', title: 'preview',
-    contextInfo: { expiration: 0, stanzaId: 'old', quotedMessage: { conversation: 'old history' } } } })))).toEqual(['posted']);
-  expect(f.seen).toEqual([[alice.botId, 'new text']]);
+  const messageContextInfo = { messageSecret: new Uint8Array([1]), deviceListMetadataVersion: 1 };
+  expect(await f.run(event(packet('extended', alice.peer, { messageContextInfo, extendedTextMessage: { text: 'new text', title: 'preview',
+    contextInfo: { expiration: 0, stanzaId: 'old', quotedMessage: { conversation: 'old history' } } } }),
+  packet('context', alice.peer, { messageContextInfo, conversation: 'plain with device metadata' })))).toEqual(['posted', 'posted']);
+  expect(f.seen).toEqual([[alice.botId, 'new text'], [alice.botId, 'plain with device metadata']]);
 });
 
 test('rechecks authorization after claiming, before any question leaves the gateway', async () => {
