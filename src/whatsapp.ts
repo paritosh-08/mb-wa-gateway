@@ -9,6 +9,7 @@ import { z } from 'zod';
 import type { Socket, SocketFactory } from './recorder.ts';
 import { errorMetadata } from './boundary.ts';
 import type { Logger } from './boundary.ts';
+import { phoneFromWhatsApp, relayAddress } from './relay-address.ts';
 
 export const whatsappSocketProfile = {
   browser: Browsers.ubuntu('Chrome'),
@@ -98,6 +99,12 @@ export function whatsappFactory(authDir: string, log: Logger = () => {}): Socket
       pendingAuth = pendingAuth.catch(() => {}).then(saveCreds);
       pendingAuth.catch(() => log('WhatsApp session state could not be saved.'));
     });
+    async function relayPeerPhone(address: string) {
+      const direct = phoneFromWhatsApp(address);
+      if (direct) return direct;
+      if (!relayAddress.safeParse(address).success || !address.endsWith('@lid')) return undefined;
+      return phoneFromWhatsApp(await socket.signalRepository.lidMapping.getPNForLID(address));
+    }
     return {
       on: (event, handler) => socket.ev.on(event, handler),
       connect: () => socket.connect(),
@@ -112,12 +119,13 @@ export function whatsappFactory(authDir: string, log: Logger = () => {}): Socket
         }
       },
       flushAuth: () => pendingAuth,
-      relayAccount: () => jidNormalizedUser(socket.user?.id) || undefined,
-      async relaySend(peer, { text, files }, quote, authorized) {
+      relayAccount: () => phoneFromWhatsApp(jidNormalizedUser(socket.user?.id)),
+      relayPeerPhone,
+      async relaySend(peer, expectedPhone, { text, files }, quote, authorized) {
         const quoted: WAMessage | undefined = quote?.key.remoteJid === peer ? quote : undefined;
         const [first, ...rest] = files;
         const send = async (content: AnyMessageContent, quoted?: WAMessage) => {
-          if (!authorized()) return false;
+          if (!authorized() || await relayPeerPhone(peer) !== expectedPhone || !authorized()) return false;
           const receipt = await socket.sendMessage(peer, content, quoted ? { quoted } : undefined);
           return waSendReceipt.safeParse(receipt).success;
         };

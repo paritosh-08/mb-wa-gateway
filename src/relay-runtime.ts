@@ -60,7 +60,7 @@ export function configuredRelay(env: NodeJS.ProcessEnv, log: Logger, network: {
       if (!credential) return { kind: 'rejected' };
       const deadline = AbortSignal.any([signal, credential.signal]);
       return makePromptqlMcpAsk({ endpoint, token: credential.token }, network.mcpFetch)({ botId: route.botId, text }, deadline,
-        () => !deadline.aborted && authorized());
+        async () => !deadline.aborted && await authorized() && !deadline.aborted);
     },
   });
   return { feed, ingress, registrations: registry, close() { registry.close(); state.close(); } };

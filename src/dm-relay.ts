@@ -2,13 +2,12 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { wireNumber } from './boundary.ts';
 
-const dm = z.string().regex(/^[0-9]{1,30}@(?:lid|s\.whatsapp\.net)$/);
+import { relayAddress, relayPhone, senderPhone } from './relay-address.ts';
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 export const botId = z.uuid().transform(value => value.toLowerCase());
 export const eventId = z.string().regex(/^[0-9]{1,40}$/).refine(value => /[1-9]/.test(value));
 export const relayText = z.string().max(4_000).refine(value => Boolean(value.trim()));
-export const relayAddress = dm;
-const surface = z.object({ account: relayAddress, peer: relayAddress });
+const surface = z.object({ account: relayPhone, peer: relayPhone });
 export const relayTarget = surface.strict().refine(({ account, peer }) => account !== peer);
 const binding = surface.extend({ botId, revision: id, enabledAt: z.number().int().nonnegative() }).strict();
 // A private bot is reserved for one originating DM. Fail closed on ambiguous configuration.
@@ -26,7 +25,7 @@ const off = z.literal(false).nullish();
 const messageContextInfo = z.object({ messageAddOnDurationInSecs: neutral, messageAddOnExpiryType: neutral,
   limitSharing: absent, limitSharingV2: absent }).nullish();
 const packetSchema = z.object({
-  key: z.object({ remoteJid: dm, fromMe: z.literal(false), id, participant: z.nullish(z.literal('')) }),
+  key: z.object({ remoteJid: relayAddress, remoteJidAlt: z.string().max(128).nullish(), fromMe: z.literal(false), id, participant: z.nullish(z.literal('')) }),
   message: z.union([
     z.object({ conversation: relayText, messageContextInfo }).strict().transform(({ conversation }) => ({ conversation })),
     // Retain only new text from ordinary previews/quotes. Never unwrap a payload.
@@ -47,7 +46,7 @@ const askOutcome = z.discriminatedUnion('kind', [
 ]);
 
 export type RelayRoute = Readonly<z.infer<typeof binding>>;
-export const relayQuote = packetSchema.pick({ key: true, message: true });
+export const relayQuote = packetSchema.pick({ key: true, message: true }).extend({ key: packetSchema.shape.key.omit({ remoteJidAlt: true }) });
 export type RelayQuote = Readonly<z.infer<typeof relayQuote>>;
 type Route = RelayRoute;
 type Surface = Readonly<z.infer<typeof surface>>;
@@ -61,12 +60,13 @@ type Source = {
   // Bound by the caller to the original linked account and socket generation; abort on unlink/disconnect.
   signal: AbortSignal;
   current: (account: string) => boolean;
+  peerPhone?: (address: string) => Promise<string | undefined>;
 };
 type State = 'not-authorized' | 'busy' | 'duplicate' | 'claim-failed' | 'ask-rejected' | 'delivery-unknown' | 'posted';
 type Options = {
-  readBindings: () => unknown; // Synchronous trusted consent snapshot; fresh on each gate.
+  readBindings: () => unknown; // Fresh management registrations, never archive data.
   claim: (key: string) => Promise<boolean>; // Must persist before resolving true.
-  ask: (route: Route, text: string, signal: AbortSignal, authorized: () => boolean) => Promise<unknown>;
+  ask: (route: Route, text: string, signal: AbortSignal, authorized: () => Promise<boolean>) => Promise<unknown>;
   now?: () => number;
 };
 
@@ -91,7 +91,7 @@ export function makeDmRelay({ readBindings, claim, ask, now = Date.now }: Option
       const route = parsed.data.find(entry => entry.account === target.account && entry.peer === target.peer);
       // Use strict ordering because WhatsApp timestamps have only whole-second precision.
       if (route && sentAt > route.enabledAt) return Object.freeze(route);
-    } catch { /* A broken link or consent source fails closed. */ }
+    } catch { /* A broken link or registration source fails closed. */ }
     return undefined;
   }
 
@@ -101,20 +101,25 @@ export function makeDmRelay({ readBindings, claim, ask, now = Date.now }: Option
       const route = routeFor(target, sentAt, source);
       return !signal.aborted && route?.botId === initial.botId && route.revision === initial.revision && route.enabledAt === initial.enabledAt;
     }
+    async function authorizedPeer() {
+      if (!authorized()) return false;
+      if (source.peerPhone && await source.peerPhone(quote.key.remoteJid) !== target.peer) return false;
+      return authorized();
+    }
     if (!authorized()) return 'not-authorized';
     // Do not put the assignment/revision in the key: rebinding doesn't replay old events.
     const key = createHash('sha256').update(JSON.stringify(['dm-mcp-v1', target.account, target.peer, quote.key.id])).digest('hex');
     let state: State = 'not-authorized';
     try {
       await source.submit(initial, quote, async () => {
-        if (!authorized()) return undefined;
+        if (!await authorizedPeer()) return undefined;
         try {
           const claimed = await claim(key);
           if (claimed !== true) { state = claimed === false ? 'duplicate' : 'claim-failed'; return undefined; }
         } catch { state = 'claim-failed'; return undefined; }
-        if (!authorized()) return undefined;
+        if (!await authorizedPeer()) return undefined;
         state = 'delivery-unknown';
-        const outcome = askOutcome.safeParse(await ask(initial, text, signal, authorized)).data;
+        const outcome = askOutcome.safeParse(await ask(initial, text, signal, authorizedPeer)).data;
         if (outcome?.kind === 'rejected') state = 'ask-rejected';
         if (outcome?.kind !== 'accepted' || outcome.handle.botId !== initial.botId) return undefined;
         state = 'posted';
@@ -138,8 +143,8 @@ export function makeDmRelay({ readBindings, claim, ask, now = Date.now }: Option
     return queue.tail;
   }
 
-  return function onUpsert(source: Source): Promise<State[]> {
-    const account = dm.safeParse(source.account);
+  return async function onUpsert(source: Source): Promise<State[]> {
+    const account = relayPhone.safeParse(source.account);
     const batch = batchSchema.safeParse(source.event);
     if (!account.success || !batch.success) return Promise.resolve([]);
     const work: Promise<State>[] = [];
@@ -147,13 +152,18 @@ export function makeDmRelay({ readBindings, claim, ask, now = Date.now }: Option
       const parsed = packetSchema.safeParse(raw);
       if (!parsed.success || !Number.isSafeInteger(parsed.data.messageTimestamp)) continue;
       const { key, message, messageTimestamp } = parsed.data;
-      const target = Object.freeze({ account: account.data, peer: key.remoteJid });
-      if (target.account === target.peer) continue;
+      const { remoteJidAlt, ...quoteKey } = key;
+      let peer = senderPhone(key.remoteJid, remoteJidAlt);
+      if (!peer && !remoteJidAlt && key.remoteJid.endsWith('@lid') && source.current(account.data) && !source.signal.aborted) {
+        peer = relayPhone.safeParse(await source.peerPhone?.(key.remoteJid).catch(() => undefined)).data;
+      }
+      if (!peer || account.data === peer) continue;
+      const target = Object.freeze({ account: account.data, peer });
       const sentAt = messageTimestamp * 1000;
       const route = routeFor(target, sentAt, source);
       if (!route) continue;
       const text = 'conversation' in message ? message.conversation : message.extendedTextMessage.text;
-      work.push(submit(source, target, route, sentAt, { key, message }, text));
+      work.push(submit(source, target, route, sentAt, { key: quoteKey, message }, text));
     }
     return Promise.all(work);
   };

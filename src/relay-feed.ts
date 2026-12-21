@@ -5,16 +5,17 @@ import type { RelayRoute, RelayQuote } from './dm-relay.ts';
 import type { OutboundPost } from './relay-artifacts.ts';
 import type { VisiblePostReader } from './relay-visible-posts.ts';
 import type { RelayState } from './relay-state.ts';
+import { relayPhone } from './relay-address.ts';
 
 const sent = z.object({ kind: z.literal('sent') }).strict();
-const linkId = z.string().regex(/^[0-9]{1,30}@(?:lid|s\.whatsapp\.net)$/);
 const page = z.object({ posts: z.array(z.object({ eventId, text: z.string().max(32_000), postedAt: z.number().int(), quoteId: botId.optional() })).max(32),
   floor: z.union([eventId, z.literal('0')]), more: z.boolean() });
 const scopeKey = (route: RelayRoute) => createHash('sha256').update(JSON.stringify([route.account, route.peer, route.botId, route.revision, route.enabledAt])).digest('hex');
 const cursorSchema = z.union([eventId, z.literal('0')]);
 type Session = {
   account: string; signal: AbortSignal; current: () => boolean;
-  send: (peer: string, content: OutboundPost, quote: RelayQuote | undefined, authorized: () => boolean) => Promise<unknown>;
+  peerPhone: (address: string) => Promise<string | undefined>;
+  send: (address: string, expectedPhone: string, content: OutboundPost, quote: RelayQuote | undefined, authorized: () => boolean) => Promise<unknown>;
 };
 type Slot = { floor?: string; tail: Promise<void> };
 
@@ -32,7 +33,7 @@ export function makeRelayFeed({ bindings, transports, claim, log, state }: {
     const slots = new Map<string, Slot>();
     function routes() {
       try {
-        if (session.signal.aborted || !session.current() || !linkId.safeParse(session.account).success) return [];
+        if (session.signal.aborted || !session.current() || !relayPhone.safeParse(session.account).success) return [];
         return (relayBindings.safeParse(bindings()).data ?? []).filter(route => route.account === session.account && route.peer !== session.account && route.enabledAt < Date.now());
       } catch { return []; }
     }
@@ -64,6 +65,8 @@ export function makeRelayFeed({ bindings, transports, claim, log, state }: {
         const signal = taskSignal(selected);
         // New registrations start at the present; reconnects and PAT rotations retain their cursor.
         if (slot.floor === undefined) { await prepare(route, slot, reader, signal); return; }
+        const address = state.address(scopeKey(route));
+        if (!address || await session.peerPhone(address) !== route.peer || signal.aborted || !active(route)) return;
         for (let i = 0; i < 4 && !signal.aborted && active(route); i++) {
           const start: string = slot.floor;
           const fetched: z.infer<typeof page> | undefined = page.safeParse(await reader.page(route.botId, start, signal)).data;
@@ -88,6 +91,7 @@ export function makeRelayFeed({ bindings, transports, claim, log, state }: {
               if (!content.text && !content.files.length) continue;
               if (!await reader.isPrivate(route.botId, signal) || signal.aborted || !active(route)) return;
               quote = post.quoteId ? state.quote(scopeKey(route), post.quoteId) : undefined;
+              if (await session.peerPhone(address) !== route.peer || signal.aborted || !active(route)) return;
               if (!await claim(sendKey) || !active(route)) continue;
               // If the PAT changed during the local claim, verify the same bot under
               // the new lease. A rotation does not replace the registration.
@@ -99,7 +103,8 @@ export function makeRelayFeed({ bindings, transports, claim, log, state }: {
               }
             } catch { log('DM relay could not prepare a post.'); return; }
             try {
-              const result = await session.send(route.peer, content, quote, () => active(route));
+              const sameChatQuote = quote?.key.remoteJid === address ? quote : undefined;
+              const result = await session.send(address, route.peer, content, sameChatQuote, () => active(route));
               if (!sent.safeParse(result).success) log('DM relay send outcome unknown.');
             } catch { log('DM relay send outcome unknown.'); }
           }
@@ -141,6 +146,9 @@ export function makeRelayFeed({ bindings, transports, claim, log, state }: {
         const { reader } = selected;
         const signal = taskSignal(selected);
         if (!await prepare(route, slot, reader, signal) || !await reader.isPrivate(route.botId, signal) || signal.aborted || !active(route)) return false;
+        const address = quote.key.remoteJid;
+        if (await session.peerPhone(address) !== route.peer || signal.aborted || !active(route)) return false;
+        state.putAddress(scopeKey(route), address);
         const event = await ask();
         if (!event || !active(route)) return false;
         const next = transports(route);

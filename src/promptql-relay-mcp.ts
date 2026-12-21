@@ -21,7 +21,7 @@ const timeLimitMs = 10_000;
 export function makePromptqlMcpAsk(config: unknown, fetchFn: FetchLike = globalThis.fetch) {
   const call = makePromptqlMcpCall(config, fetchFn);
 
-  return async (input: unknown, signal: AbortSignal, authorized: () => boolean = () => true): Promise<AskOutcome> => {
+  return async (input: unknown, signal: AbortSignal, authorized: () => boolean | Promise<boolean> = () => true): Promise<AskOutcome> => {
     const target = inputs.safeParse(input);
     if (!target.success || signal.aborted) return { kind: 'rejected' };
     const result = await call('ask_promptql', {
@@ -44,7 +44,7 @@ export function makePromptqlMcpCall(config: unknown, fetchFn: FetchLike = global
   if (!parsed.success) throw new Error('Invalid PromptQL MCP relay configuration');
   const url = parsed.data.endpoint;
   const authorization = `pat ${parsed.data.token}`;
-  return async (name: string, args: Record<string, unknown>, signal: AbortSignal, authorized: () => boolean = () => true) => {
+  return async (name: string, args: Record<string, unknown>, signal: AbortSignal, authorized: () => boolean | Promise<boolean> = () => true) => {
     if (signal.aborted) return { called: false };
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeLimitMs)]);
     const transport = new StreamableHTTPClientTransport(url, {
@@ -56,7 +56,7 @@ export function makePromptqlMcpCall(config: unknown, fetchFn: FetchLike = global
     let submitted = false;
     try {
       await client.connect(transport, { signal: deadline, timeout: timeLimitMs });
-      if (deadline.aborted || !authorized()) return { called: false };
+      if (deadline.aborted || !await authorized() || deadline.aborted) return { called: false };
       submitted = true;
       const result = await client.callTool({ name, arguments: args }, undefined, { signal: deadline, timeout: timeLimitMs });
       return { called: true, result };

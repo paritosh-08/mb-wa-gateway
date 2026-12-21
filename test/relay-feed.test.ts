@@ -12,17 +12,20 @@ import { configuredRelay } from '../src/relay-runtime.ts';
 import type { VisiblePost } from '../src/relay-visible-posts.ts';
 import type { OutboundPost } from '../src/relay-artifacts.ts';
 
-const account = '9990@s.whatsapp.net';
+const account = '+15550100200';
 const stamp = Math.floor(Date.now() / 1_000) * 1_000;
-const alpha = { account, peer: '1111@lid', botId: '53d9038a-a851-44bb-b2d2-aae78e7707d5', revision: 'a1', enabledAt: stamp - 5_000 };
-const beta = { account, peer: '2222@s.whatsapp.net', botId: '5bded0dc-258d-401b-9f82-49526e84d374', revision: 'b1', enabledAt: stamp - 5_000 };
+const alpha = { account, peer: '+15550100201', botId: '53d9038a-a851-44bb-b2d2-aae78e7707d5', revision: 'a1', enabledAt: stamp - 5_000 };
+const beta = { account, peer: '+15550100202', botId: '5bded0dc-258d-401b-9f82-49526e84d374', revision: 'b1', enabledAt: stamp - 5_000 };
+const alphaJid = '1111@lid';
+const betaJid = '15550100202@s.whatsapp.net';
+const peerPhone = async (address: string) => address === alphaJid ? alpha.peer : address === betaJid ? beta.peer : undefined;
 const alphaInput = '491ec427-1b0a-4b7a-be03-3114c7bb6dd1';
 const betaInput = '0beed84b-d6bb-468d-b32b-5f383f76c887';
 const document = '14cb096e-c719-4d23-9caf-1699a90c4e15';
 const laterDocument = '6444d9bb-0af5-447e-894c-668c82052acd';
 const uncitedDocument = '1da2cd6a-7ee4-44f9-b525-feacd28ca592';
 const post = (eventId: string, text: string, rest: Partial<VisiblePost> = {}): VisiblePost => ({ eventId, text, postedAt: stamp + 10, ...rest });
-const row = (remoteJid: string, id: string, text: string) => ({ key: { remoteJid, id, fromMe: false }, message: { conversation: text }, messageTimestamp: stamp / 1_000 });
+const row = (remoteJid: string, id: string, text: string) => ({ key: { remoteJid, remoteJidAlt: remoteJid === alphaJid ? '15550100201@s.whatsapp.net' : undefined, id, fromMe: false }, message: { conversation: text }, messageTimestamp: stamp / 1_000 });
 
 test('two DMs mirror separate posts, exact quote targets, and only cited pinned artifacts across restart', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mcp-relay-feed-'));
@@ -64,16 +67,17 @@ test('two DMs mirror separate posts, exact quote targets, and only cited pinned 
         return { posts, floor: posts.at(-1)?.eventId ?? floor, more: false };
       },
     };
-    const open = () => makeRelayFeed({ bindings, transports: () => ({ reader, render }), claim, state, log: item => logs.push(item) })({ account, signal: controller.signal, current: () => true,
-      async send(peer, content, quote, authorized) {
+    const open = () => makeRelayFeed({ bindings, transports: () => ({ reader, render }), claim, state, log: item => logs.push(item) })({ account, signal: controller.signal, current: () => true, peerPhone,
+      async send(peer, expectedPhone, content, quote, authorized) {
         expect(authorized()).toBe(true);
+        expect(await peerPhone(peer)).toBe(expectedPhone);
         wires.push({ peer, text: content.text, files: content.files.map(file => file.bytes.toString()), quote });
         return { kind: 'sent' };
       },
     });
     const first = open();
     const upsert = () => ask({ account, signal: controller.signal, current: id => id === account, submit: first.submit,
-      event: { type: 'notify', messages: [row(alpha.peer, 'input-a', 'alpha prompt'), row(beta.peer, 'input-b', 'beta prompt')] } });
+      event: { type: 'notify', messages: [row(alphaJid, 'input-a', 'alpha prompt'), row(betaJid, 'input-b', 'beta prompt')] } });
     await first.tick();
     expect(wires).toEqual([]);
     expect(await upsert()).toEqual(['posted', 'posted']);
@@ -81,8 +85,8 @@ test('two DMs mirror separate posts, exact quote targets, and only cited pinned 
     events.get(alpha.botId)?.push(post('6', 'alpha progress', { quoteId: alphaInput }), post('9', 'alpha final', { quoteId: betaInput }));
     events.get(beta.botId)?.push(post('7', 'beta progress'), post('8', 'too old', { postedAt: beta.enabledAt }));
     await first.tick();
-    expect(wires.filter(w => w.peer === alpha.peer).map(w => [w.text, w.quote?.key.id])).toEqual([['alpha progress', 'input-a'], ['alpha final', undefined]]);
-    expect(wires.filter(w => w.peer === beta.peer).map(w => w.text)).toEqual(['beta progress']);
+    expect(wires.filter(w => w.peer === alphaJid).map(w => [w.text, w.quote?.key.id])).toEqual([['alpha progress', 'input-a'], ['alpha final', undefined]]);
+    expect(wires.filter(w => w.peer === betaJid).map(w => w.text)).toEqual(['beta progress']);
     controller.abort();
     state.close();
     state = openRelayState(dir);
@@ -92,8 +96,8 @@ test('two DMs mirror separate posts, exact quote targets, and only cited pinned 
     await second.tick();
     await second.tick();
     expect(wires).toHaveLength(4);
-    expect(wires.at(-1)).toEqual({ peer: beta.peer, text: 'beta final `<artifact identifier="uncited" />`\n\n(1 attachment could not be sent.)',
-      files: ['cited bytes'], quote: { key: { id: 'input-b', remoteJid: beta.peer, fromMe: false }, message: { conversation: 'beta prompt' } } });
+    expect(wires.at(-1)).toEqual({ peer: betaJid, text: 'beta final `<artifact identifier="uncited" />`\n\n(1 attachment could not be sent.)',
+      files: ['cited bytes'], quote: { key: { id: 'input-b', remoteJid: betaJid, fromMe: false }, message: { conversation: 'beta prompt' } } });
     expect(requests.slice(0, 2).sort()).toEqual([[alpha.botId, 'alpha prompt'], [beta.botId, 'beta prompt']].sort());
     expect(requests.slice(2)).toEqual([['list_promptql_thread_artifact_metadata', { thread_id: beta.botId }], ['download_promptql_artifact', { artifact_id: document, version: 0 }]]);
     expect(logs).toEqual([]);
@@ -101,13 +105,13 @@ test('two DMs mirror separate posts, exact quote targets, and only cited pinned 
 });
 
 test('rebind or disconnect during a slow outbound operation prevents send; ambiguous sends never repeat', async () => {
-  for (const stop of ['rebind', 'disconnect', 'send-unknown'] as const) {
+  for (const stop of ['rebind', 'disconnect', 'lid-changed', 'send-unknown'] as const) {
     const dir = mkdtempSync(join(tmpdir(), 'mcp-relay-guard-'));
     const state = openRelayState(dir);
     const controller = new AbortController();
     try {
       let routes = [alpha];
-      let sends = 0;
+      let sends = 0, mappedPeer = alpha.peer;
       const started = Promise.withResolvers<void>(), proceed = Promise.withResolvers<OutboundPost>();
       const notices: string[] = [];
       const feed = makeRelayFeed({ bindings: () => routes, state, claim: fileClaims(dir), log: line => notices.push(line),
@@ -116,12 +120,16 @@ test('rebind or disconnect during a slow outbound operation prevents send; ambig
             async page(_, floor) { return { posts: floor === '4' ? [post('5', 'one post')] : [], floor: '5', more: false }; } },
           render: async () => { started.resolve(); return proceed.promise; },
         }),
-      })({ account, signal: controller.signal, current: () => true, async send() { sends++; throw new Error('uncertain'); } });
+      })({ account, signal: controller.signal, current: () => true, peerPhone: async () => mappedPeer, async send() { sends++; throw new Error('uncertain'); } });
       await feed.tick();
+      await feed.tick();
+      expect(sends).toBe(0);
+      await feed.submit(alpha, { key: { id: 'observed', remoteJid: alphaJid, fromMe: false }, message: { conversation: 'input' } }, async () => '4');
       const scan = feed.tick();
       await started.promise;
       if (stop === 'rebind') routes = [{ ...alpha, revision: 'a2', botId: beta.botId }];
       if (stop === 'disconnect') controller.abort();
+      if (stop === 'lid-changed') mappedPeer = beta.peer;
       proceed.resolve({ text: 'one post', files: [] });
       await scan;
       if (stop === 'send-unknown') await feed.tick();
@@ -154,11 +162,11 @@ test('rotating a PAT aborts an old read but keeps its cursor, queued post and qu
   try {
     const feed = makeRelayFeed({ bindings: () => [alpha], state, claim: fileClaims(dir), log: () => {},
       transports: () => ({ reader, signal: lease.signal, render: async (_, text) => ({ text, files: [] }) }),
-    })({ account, signal: socket.signal, current: () => true, async send(peer, content, quote) {
+    })({ account, signal: socket.signal, current: () => true, peerPhone, async send(peer, _phone, content, quote) {
       delivered.push([peer, content.text, quote?.key.id ?? 'no quote']);
       return { kind: 'sent' };
     } });
-    await feed.submit(alpha, { key: { id: 'original', remoteJid: alpha.peer, fromMe: false }, message: { conversation: 'incoming' } }, async () => '5');
+    await feed.submit(alpha, { key: { id: 'original', remoteJid: alphaJid, fromMe: false }, message: { conversation: 'incoming' } }, async () => '5');
     const oldWork = feed.tick();
     await reading.promise;
     lease.abort();
@@ -168,7 +176,7 @@ test('rotating a PAT aborts an old read but keeps its cursor, queued post and qu
     expect(delivered).toEqual([]);
     await feed.tick();
     expect(floors).toEqual(['4', '4']);
-    expect(delivered).toEqual([[alpha.peer, 'quoted progress', 'original']]);
+    expect(delivered).toEqual([[alphaJid, 'quoted progress', 'original']]);
   } finally { socket.abort(); lease.abort(); state.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 

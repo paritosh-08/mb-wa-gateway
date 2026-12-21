@@ -1,15 +1,16 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { botId, relayAddress, relayTarget } from './dm-relay.ts';
+import { botId, relayTarget } from './dm-relay.ts';
+import { relayPhone } from './relay-address.ts';
 import type { RelayRoute } from './dm-relay.ts';
 import { openPrivateRelayDatabase } from './relay-state.ts';
 
 export const relayPat = z.string().regex(/^pql_ut_[A-Za-z0-9_-]{43}$/);
-export const relayRegistration = z.strictObject({ account: relayAddress, peer: relayAddress,
+export const relayRegistration = z.strictObject({ account: relayPhone, peer: relayPhone,
   botId, serviceAccountId: botId, mcpToken: relayPat }).refine(({ account, peer }) => account !== peer);
-export const relayRotation = z.strictObject({ account: relayAddress, peer: relayAddress, mcpToken: relayPat }).refine(({ account, peer }) => account !== peer);
+export const relayRotation = z.strictObject({ account: relayPhone, peer: relayPhone, mcpToken: relayPat }).refine(({ account, peer }) => account !== peer);
 export const relayEncryptionKey = z.string().regex(/^[a-fA-F0-9]{64}$/).transform(value => Buffer.from(value, 'hex'));
-export const relayRegistrationView = z.object({ account: relayAddress, peer: relayAddress, botId, serviceAccountId: botId,
+export const relayRegistrationView = z.object({ account: relayPhone, peer: relayPhone, botId, serviceAccountId: botId,
   tokenFingerprint: z.string().regex(/^[a-f0-9]{12}$/), enabledAt: z.number().int().nonnegative() });
 const stored = relayRegistrationView.omit({ tokenFingerprint: true }).extend({ revision: botId, digest: z.string().regex(/^[a-f0-9]{64}$/) });
 const nonceBytes = 12;
@@ -34,20 +35,20 @@ export function makeRelayRegistration(dir: string, encryptionKey: Buffer, {
   validate, now = Date.now,
 }: { validate: (r: Registration, signal: AbortSignal) => Promise<boolean>; now?: () => number }) {
   const db = openPrivateRelayDatabase(dir);
-  db.exec(`CREATE TABLE IF NOT EXISTS relay_dms (
+  db.exec(`CREATE TABLE IF NOT EXISTS relay_dm_phones (
     account TEXT NOT NULL, peer TEXT NOT NULL, botId TEXT NOT NULL UNIQUE, serviceAccountId TEXT NOT NULL UNIQUE,
     revision TEXT NOT NULL, enabledAt INTEGER NOT NULL, digest TEXT NOT NULL UNIQUE, credential BLOB NOT NULL,
     PRIMARY KEY (account, peer));`);
-  const list = db.query(`SELECT ${routeFields} FROM relay_dms ORDER BY account, peer`);
+  const list = db.query(`SELECT ${routeFields} FROM relay_dm_phones ORDER BY account, peer`);
   const rows = z.array(stored).max(maxRegistrations);
   const registered = () => rows.parse(list.all());
-  const get = db.query(`SELECT ${routeFields} FROM relay_dms WHERE account=?1 AND peer=?2`);
-  const other = db.query(`SELECT account,peer FROM relay_dms WHERE botId=?1 OR serviceAccountId=?2 OR digest=?3`);
-  const readSecret = db.query(`SELECT ${routeFields}, credential FROM relay_dms WHERE account=?1 AND peer=?2 AND revision=?3`);
-  const write = db.query(`INSERT INTO relay_dms (${routeFields}, credential) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+  const get = db.query(`SELECT ${routeFields} FROM relay_dm_phones WHERE account=?1 AND peer=?2`);
+  const other = db.query(`SELECT account,peer FROM relay_dm_phones WHERE botId=?1 OR serviceAccountId=?2 OR digest=?3`);
+  const readSecret = db.query(`SELECT ${routeFields}, credential FROM relay_dm_phones WHERE account=?1 AND peer=?2 AND revision=?3`);
+  const write = db.query(`INSERT INTO relay_dm_phones (${routeFields}, credential) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
     ON CONFLICT(account,peer) DO UPDATE SET botId=excluded.botId,serviceAccountId=excluded.serviceAccountId,
     revision=excluded.revision,enabledAt=excluded.enabledAt,digest=excluded.digest,credential=excluded.credential`);
-  const erase = db.query('DELETE FROM relay_dms WHERE account=?1 AND peer=?2');
+  const erase = db.query('DELETE FROM relay_dm_phones WHERE account=?1 AND peer=?2');
   const pending = new Map<string, AbortController>();
   const leases = new Map<string, { digest: string; controller: AbortController }>();
   function invalidate(key: string) {
@@ -73,14 +74,14 @@ export function makeRelayRegistration(dir: string, encryptionKey: Buffer, {
     write.run(record.account, record.peer, record.botId, record.serviceAccountId, record.revision, record.enabledAt, record.digest, encrypt(record, r.mcpToken));
     return { kind: 'enabled', registration: view(record) };
   });
-  async function register(r: Registration, rotating: boolean): Promise<Result> {
+  async function register(r: Registration, rotating: boolean, current: () => boolean): Promise<Result> {
     const key = keyOf(r);
     if (pending.has(key) || pending.size >= 4) return { kind: 'busy' };
     const controller = new AbortController();
     pending.set(key, controller);
     try {
       const approved = await validate(r, controller.signal).catch(() => false);
-      if (controller.signal.aborted) return { kind: 'superseded' };
+      if (controller.signal.aborted || !current()) return { kind: 'superseded' };
       if (!approved) return { kind: 'credential_rejected' };
       const digest = hash(r.mcpToken);
       const result = upsert(r, digest, rotating);
@@ -91,11 +92,11 @@ export function makeRelayRegistration(dir: string, encryptionKey: Buffer, {
   return {
     list: () => registered().map(view),
     routes: () => registered().map(route),
-    enable: (r: Registration) => register(r, false),
+    enable: (r: Registration, current: () => boolean) => register(r, false, current),
     async rotate(r: Rotation): Promise<Result> {
       const existing = stored.safeParse(get.get(r.account, r.peer)).data;
       if (!existing) return { kind: 'not_found' };
-      return register({ ...r, botId: existing.botId, serviceAccountId: existing.serviceAccountId }, true);
+      return register({ ...r, botId: existing.botId, serviceAccountId: existing.serviceAccountId }, true, () => true);
     },
     disable(target: Target) {
       const key = keyOf(target);

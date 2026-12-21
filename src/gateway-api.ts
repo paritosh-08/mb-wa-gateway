@@ -22,7 +22,7 @@ const controlStatus: Record<ControlFailure, number> = {
   not_connected: 409, history_pending: 409, no_anchor: 404, link_changed: 409,
 };
 
-type Control = Pick<Recorder, 'status' | 'link' | 'unlink' | 'older'>;
+type Control = Pick<Recorder, 'status' | 'link' | 'unlink' | 'older'> & Partial<Pick<Recorder, 'relayLink'>>;
 type AdminPage = { advertisedPort: number; html: Uint8Array<ArrayBuffer> };
 
 async function readInput<T>(req: Request, schema: z.ZodType<T>): Promise<{ data: T } | { response: Response }> {
@@ -92,7 +92,9 @@ export function gatewayHandler({ recorder, token, adminPage, log = () => {}, rel
         if (path === `${relayPath}/enable`) {
           const input = await readInput(req, relayRegistration);
           if ('response' in input) return input.response;
-          result = await relay.enable(input.data);
+          const link = recorder.relayLink?.(input.data.account);
+          if (!link) return failure(409, 'relay_account_not_linked', 'The supplied account number must match the active WhatsApp link.');
+          result = await relay.enable(input.data, link);
         } else {
           const input = await readInput(req, relayRotation);
           if ('response' in input) return input.response;
@@ -104,7 +106,7 @@ export function gatewayHandler({ recorder, token, adminPage, log = () => {}, rel
           case 'conflict': return failure(409, result.kind, 'Registration already exists, reuses a bot or service account, or exceeds the limit.');
           case 'not_found': return failure(404, result.kind, 'This DM does not have an active relay registration.');
           case 'busy': return failure(409, result.kind, 'Relay registration is busy. Try again.');
-          case 'superseded': return failure(409, result.kind, 'Relay registration was interrupted by disable.');
+          case 'superseded': return failure(409, result.kind, 'Relay registration was interrupted by disable or a link change.');
         }
       }
       if (req.method === 'GET') {
