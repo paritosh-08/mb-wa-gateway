@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeStore, StoreError } from '../src/store.ts';
 import { rowsFrom } from '../src/messages.ts';
-import { whatsappFactory } from '../src/whatsapp.ts';
+import { DEFAULT_CONNECTION_CONFIG, generateRegistrationNode, getPairingCodePlatform, initAuthCreds, proto } from 'baileys';
+import { pairingFailure, whatsappFactory, whatsappSocketProfile } from '../src/whatsapp.ts';
 
 const fixture = 'not-a-real-secret';
 const ref = { chat_id: '1000@lid', message_id: 'fixture', media_kind: 'image' } as const;
@@ -38,6 +39,25 @@ test('ignores a malformed timestamp without losing the remaining messages', () =
   ], 'live');
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.message_id, 'fixture');
+});
+
+test('the shared WhatsApp profile requests full history while pairing as Chrome', () => {
+  assert.deepEqual(getPairingCodePlatform(whatsappSocketProfile.browser), { id: '1', display: 'Chrome (Ubuntu)' });
+  const config = { ...DEFAULT_CONNECTION_CONFIG, ...whatsappSocketProfile };
+  const { webInfo, devicePairingData } = generateRegistrationNode(initAuthCreds(), config);
+  assert.equal(webInfo?.webSubPlatform, proto.ClientPayload.WebInfo.WebSubPlatform.WEB_BROWSER);
+  assert.ok(devicePairingData?.deviceProps);
+  const props = proto.DeviceProps.decode(devicePairingData.deviceProps);
+  assert.equal(props.platformType, proto.DeviceProps.PlatformType.CHROME);
+  assert.equal(props.requireFullSync, true);
+});
+
+test('classifies pairing failures without copying provider payloads', () => {
+  const refusal = Object.assign(new Error(fixture), { data: 400, output: { statusCode: 500, payload: fixture } });
+  assert.equal(pairingFailure(refusal), 'bad_request');
+  assert.equal(pairingFailure({ data: 429 }), 'rate_limited');
+  assert.equal(pairingFailure({ data: { msgId: fixture }, output: { statusCode: 408 } }), 'timed_out');
+  assert.equal(pairingFailure({ data: '400', message: fixture }), 'unknown');
 });
 
 test('can construct and close the Bun WhatsApp adapter without connecting', async () => {
