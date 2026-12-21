@@ -16,8 +16,7 @@ const inputs = z.object({ botId, text: relayText }).strict();
 const posted = z.object({ status: z.literal('success'), thread_id: botId, thread_event_id: eventId });
 const timeLimitMs = 10_000;
 
-// Continue an existing bot through MCP. Reading each visible post and its quote
-// target is handled independently of the ask receipt.
+// Continue an existing bot; the ask receipt is required before waiting for a response.
 export function makePromptqlMcpAsk(config: unknown, fetchFn: FetchLike = globalThis.fetch) {
   const call = makePromptqlMcpCall(config, fetchFn);
 
@@ -39,6 +38,25 @@ export function makePromptqlMcpAsk(config: unknown, fetchFn: FetchLike = globalT
   };
 }
 
+const threadAccess = z.object({ project_name: z.string().min(1), interactions: z.array(z.unknown()).max(10_000), artifacts: z.array(z.unknown()).max(2048) });
+const reply = z.object({ status: z.enum(['completed', 'errored', 'agent_declined', 'user_cancelled', 'server_cancelled', 'analyzing', 'waiting_approval', 'unknown']),
+  message: z.string().max(32_000).nullish(), artifacts: z.array(z.unknown()).max(2048) });
+export type McpReply = z.infer<typeof reply>;
+export function makePromptqlMcpRead(call: ReturnType<typeof makePromptqlMcpCall>) {
+  return {
+    async canRead(id: string, signal: AbortSignal) {
+      // Bounded tail suppresses history. The tool does not expose ownership,
+      // token scope, or visibility; the operator must verify those in PromptQL.
+      const got = await call('get_promptql_thread_detail', { thread_id: botId.parse(id), thread_event_id: '9223372036854775807' }, signal);
+      return !signal.aborted && !got.result?.isError && threadAccess.safeParse(got.result?.structuredContent).success;
+    },
+    async wait(id: string, cursor: string, signal: AbortSignal) {
+      const got = await call('get_latest_promptql_thread_response', { thread_id: botId.parse(id), thread_event_id: eventId.parse(cursor) }, signal);
+      return signal.aborted || got.result?.isError ? undefined : reply.safeParse(got.result?.structuredContent).data;
+    },
+  };
+}
+
 export function makePromptqlMcpCall(config: unknown, fetchFn: FetchLike = globalThis.fetch) {
   const parsed = z.object({ endpoint, token }).strict().safeParse(config);
   if (!parsed.success) throw new Error('Invalid PromptQL MCP relay configuration');
@@ -46,7 +64,8 @@ export function makePromptqlMcpCall(config: unknown, fetchFn: FetchLike = global
   const authorization = `pat ${parsed.data.token}`;
   return async (name: string, args: Record<string, unknown>, signal: AbortSignal, authorized: () => boolean | Promise<boolean> = () => true) => {
     if (signal.aborted) return { called: false };
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeLimitMs)]);
+    const budget = name === 'get_latest_promptql_thread_response' ? 125_000 : timeLimitMs;
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
     const transport = new StreamableHTTPClientTransport(url, {
       requestInit: { headers: { authorization }, redirect: 'error' },
       // Never follow a redirect with the dedicated PAT (even on SDK background SSE GETs).
@@ -58,7 +77,7 @@ export function makePromptqlMcpCall(config: unknown, fetchFn: FetchLike = global
       await client.connect(transport, { signal: deadline, timeout: timeLimitMs });
       if (deadline.aborted || !await authorized() || deadline.aborted) return { called: false };
       submitted = true;
-      const result = await client.callTool({ name, arguments: args }, undefined, { signal: deadline, timeout: timeLimitMs });
+      const result = await client.callTool({ name, arguments: args }, undefined, { signal: deadline, timeout: budget });
       return { called: true, result };
     } catch {
       // SDK errors may include upstream bodies. Do not surface text, URLs, or credentials.

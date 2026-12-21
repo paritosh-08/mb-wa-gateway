@@ -20,7 +20,6 @@ import { recoveryDelay, retryDelay, stableConnectionMs } from './recovery.ts';
 import type { Recovery } from './recovery.ts';
 import type { ConfiguredRelay } from './relay-runtime.ts';
 import type { OutboundPost } from './relay-artifacts.ts';
-import type { RelayQuote } from './dm-relay.ts';
 
 type Active = () => boolean;
 export type Socket = GroupSocket & {
@@ -30,7 +29,7 @@ export type Socket = GroupSocket & {
   fetchHistory: (count: number, key: { id: string; remoteJid: string; fromMe?: boolean }, timestamp: number) => Promise<unknown>;
   relayAccount?: () => string | undefined;
   relayPeerPhone?: (address: string) => Promise<string | undefined>;
-  relaySend?: (address: string, expectedPhone: string, content: OutboundPost, quote: RelayQuote | undefined, authorized: () => boolean) => Promise<unknown>;
+  relaySend?: (address: string, expectedPhone: string, content: OutboundPost, authorized: () => Promise<boolean>) => Promise<unknown>;
   downloadMedia: DownloadMedia; isOnDemand: (event: MessageBatch) => boolean; classifyDisconnect: (update: unknown) => DisconnectKind;
 };
 export type SocketFactory = (() => Promise<Socket>) & { clearAuth: () => Promise<void> };

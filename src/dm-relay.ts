@@ -46,13 +46,11 @@ const askOutcome = z.discriminatedUnion('kind', [
 ]);
 
 export type RelayRoute = Readonly<z.infer<typeof binding>>;
-export const relayQuote = packetSchema.pick({ key: true, message: true }).extend({ key: packetSchema.shape.key.omit({ remoteJidAlt: true }) });
-export type RelayQuote = Readonly<z.infer<typeof relayQuote>>;
 type Route = RelayRoute;
 type Surface = Readonly<z.infer<typeof surface>>;
 export type AskHandle = Readonly<z.infer<typeof askHandle>>;
 export type AskOutcome = z.infer<typeof askOutcome>;
-export type RelaySubmit = (route: RelayRoute, quote: RelayQuote, ask: () => Promise<string | undefined>) => Promise<boolean | undefined>;
+export type RelaySubmit = (route: RelayRoute, address: string, ask: () => Promise<string | undefined>) => Promise<boolean | undefined>;
 type Source = {
   submit: RelaySubmit;
   account: unknown;
@@ -64,8 +62,8 @@ type Source = {
 };
 type State = 'not-authorized' | 'busy' | 'duplicate' | 'claim-failed' | 'ask-rejected' | 'delivery-unknown' | 'posted';
 type Options = {
-  readBindings: () => unknown; // Fresh management registrations, never archive data.
-  claim: (key: string) => Promise<boolean>; // Must persist before resolving true.
+  readBindings: () => unknown | Promise<unknown>; // Fresh management registrations, never archive data.
+  claim: (key: string, route: Route) => Promise<boolean | undefined>; // Must persist before resolving true.
   ask: (route: Route, text: string, signal: AbortSignal, authorized: () => Promise<boolean>) => Promise<unknown>;
   now?: () => number;
 };
@@ -81,40 +79,39 @@ export function makeDmRelay({ readBindings, claim, ask, now = Date.now }: Option
   const queues = new Map<string, { tail: Promise<State>; size: number }>();
   let pending = 0;
 
-  function routeFor(target: Surface, sentAt: number, source: Source): Route | undefined {
-    try {
-      const clock = now();
-      if (!source.current(target.account) || source.signal.aborted || !Number.isSafeInteger(clock) ||
-          !Number.isSafeInteger(sentAt) || clock - sentAt < 0 || clock - sentAt > maxAge) return;
-      const parsed = relayBindings.safeParse(readBindings());
-      if (!parsed.success) return;
-      const route = parsed.data.find(entry => entry.account === target.account && entry.peer === target.peer);
-      // Use strict ordering because WhatsApp timestamps have only whole-second precision.
-      if (route && sentAt > route.enabledAt) return Object.freeze(route);
-    } catch { /* A broken link or registration source fails closed. */ }
-    return undefined;
+  function currentLink(target: Surface, sentAt: number, source: Source) {
+    const clock = now();
+    return source.current(target.account) && !source.signal.aborted && Number.isSafeInteger(clock) &&
+      Number.isSafeInteger(sentAt) && clock - sentAt >= 0 && clock - sentAt <= maxAge;
   }
 
-  async function dispatch(source: Source, target: Surface, initial: Route, sentAt: number, quote: RelayQuote, text: string): Promise<State> {
+  function routeFor(target: Surface, sentAt: number, routes: Route[]): Route | undefined {
+    const route = routes.find(entry => entry.account === target.account && entry.peer === target.peer);
+    // WhatsApp timestamps have only whole-second precision.
+    return route && sentAt > route.enabledAt ? Object.freeze(route) : undefined;
+  }
+
+  async function dispatch(source: Source, target: Surface, initial: Route, sentAt: number, messageId: string, address: string, text: string): Promise<State> {
     const signal = AbortSignal.any([source.signal, AbortSignal.timeout(exchangeMs)]);
-    function authorized() {
-      const route = routeFor(target, sentAt, source);
-      return !signal.aborted && route?.botId === initial.botId && route.revision === initial.revision && route.enabledAt === initial.enabledAt;
-    }
+    const linked = () => !signal.aborted && currentLink(target, sentAt, source);
     async function authorizedPeer() {
-      if (!authorized()) return false;
-      if (source.peerPhone && await source.peerPhone(quote.key.remoteJid) !== target.peer) return false;
-      return authorized();
+      if (!linked()) return false;
+      // A route change or storage outage never authorizes a send.
+      const routes = relayBindings.safeParse(await readBindings());
+      const route = routes.success ? routeFor(target, sentAt, routes.data) : undefined;
+      if (route?.botId !== initial.botId || route.revision !== initial.revision || route.enabledAt !== initial.enabledAt) return false;
+      if (source.peerPhone && await source.peerPhone(address) !== target.peer) return false;
+      return linked();
     }
-    if (!authorized()) return 'not-authorized';
+    if (!linked()) return 'not-authorized';
     // Do not put the assignment/revision in the key: rebinding doesn't replay old events.
-    const key = createHash('sha256').update(JSON.stringify(['dm-mcp-v1', target.account, target.peer, quote.key.id])).digest('hex');
+    const key = createHash('sha256').update(JSON.stringify(['dm-mcp-v1', target.account, target.peer, messageId])).digest('hex');
     let state: State = 'not-authorized';
     try {
-      await source.submit(initial, quote, async () => {
+      await source.submit(initial, address, async () => {
         if (!await authorizedPeer()) return undefined;
         try {
-          const claimed = await claim(key);
+          const claimed = await claim(key, initial);
           if (claimed !== true) { state = claimed === false ? 'duplicate' : 'claim-failed'; return undefined; }
         } catch { state = 'claim-failed'; return undefined; }
         if (!await authorizedPeer()) return undefined;
@@ -129,13 +126,13 @@ export function makeDmRelay({ readBindings, claim, ask, now = Date.now }: Option
     return state;
   }
 
-  function submit(source: Source, target: Surface, initial: Route, sentAt: number, quote: RelayQuote, text: string): Promise<State> {
+  function submit(source: Source, target: Surface, initial: Route, sentAt: number, messageId: string, address: string, text: string): Promise<State> {
     const key = routeKey(target);
     const queue = queues.get(key) ?? { tail: Promise.resolve<State>('busy'), size: 0 };
     if (pending >= maxPending || queue.size >= maxPerDm) return Promise.resolve('busy');
     pending++;
     queue.size++;
-    queue.tail = queue.tail.then(() => dispatch(source, target, initial, sentAt, quote, text)).finally(() => {
+    queue.tail = queue.tail.then(() => dispatch(source, target, initial, sentAt, messageId, address, text)).finally(() => {
       pending--;
       if (--queue.size === 0) queues.delete(key);
     });
@@ -147,12 +144,14 @@ export function makeDmRelay({ readBindings, claim, ask, now = Date.now }: Option
     const account = relayPhone.safeParse(source.account);
     const batch = batchSchema.safeParse(source.event);
     if (!account.success || !batch.success) return Promise.resolve([]);
+    const rows = relayBindings.safeParse(await readBindings());
+    if (!rows.success || source.signal.aborted || !source.current(account.data)) return [];
     const work: Promise<State>[] = [];
     for (const raw of batch.data.messages) {
       const parsed = packetSchema.safeParse(raw);
       if (!parsed.success || !Number.isSafeInteger(parsed.data.messageTimestamp)) continue;
       const { key, message, messageTimestamp } = parsed.data;
-      const { remoteJidAlt, ...quoteKey } = key;
+      const { remoteJidAlt } = key;
       let peer = senderPhone(key.remoteJid, remoteJidAlt);
       if (!peer && !remoteJidAlt && key.remoteJid.endsWith('@lid') && source.current(account.data) && !source.signal.aborted) {
         peer = relayPhone.safeParse(await source.peerPhone?.(key.remoteJid).catch(() => undefined)).data;
@@ -160,10 +159,10 @@ export function makeDmRelay({ readBindings, claim, ask, now = Date.now }: Option
       if (!peer || account.data === peer) continue;
       const target = Object.freeze({ account: account.data, peer });
       const sentAt = messageTimestamp * 1000;
-      const route = routeFor(target, sentAt, source);
+      const route = currentLink(target, sentAt, source) ? routeFor(target, sentAt, rows.data) : undefined;
       if (!route) continue;
       const text = 'conversation' in message ? message.conversation : message.extendedTextMessage.text;
-      work.push(submit(source, target, route, sentAt, { key: quoteKey, message }, text));
+      work.push(submit(source, target, route, sentAt, key.id, key.remoteJid, text));
     }
     return Promise.all(work);
   };

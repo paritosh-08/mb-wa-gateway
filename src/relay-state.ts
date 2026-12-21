@@ -1,65 +1,71 @@
-import { Database } from 'bun:sqlite';
-import { mkdirSync, lstatSync, openSync, closeSync, constants } from 'node:fs';
-import { join } from 'node:path';
 import { z } from 'zod';
-import { botId, eventId, relayQuote } from './dm-relay.ts';
-import type { RelayQuote } from './dm-relay.ts';
+import { botId, eventId } from './dm-relay.ts';
 import { relayAddress } from './relay-address.ts';
-const observedAddress = z.object({ address: relayAddress });
+import type { databaseConfig } from './config.ts';
+import { relayPhone } from './relay-address.ts';
+import { relayMcpUrl } from './relay-config.ts';
 
-const floorValue = z.union([eventId, z.literal('0')]);
-const savedFloor = z.object({ floor: floorValue });
-const storedQuote = z.object({ value: z.string().max(64_000) });
-export type RelayState = ReturnType<typeof openRelayState>;
-export function openPrivateRelayDatabase(dir: string) {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const stat = lstatSync(dir);
-  if (!stat.isDirectory() || (stat.mode & 0o077) || (process.getuid && stat.uid !== process.getuid())) throw new Error('Relay state directory must be private');
-  const path = join(dir, 'relay.sqlite3');
-  const fd = openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
-  closeSync(fd);
-  const db = new Database(path, { create: false, strict: true });
-  db.exec('PRAGMA secure_delete=ON; PRAGMA synchronous=FULL;');
-  return db;
+export const relayDigest = z.string().regex(/^[a-f0-9]{64}$/);
+export const storageRow = z.object({ account: relayPhone, peer: relayPhone, botId, serviceAccountId: botId,
+  revision: botId, enabledAt: z.number().int().nonnegative(), digest: relayDigest, mcpUrl: relayMcpUrl });
+export const secretRow = storageRow.extend({ ciphertext: z.string().regex(/^[a-f0-9]{156}$/) });
+const job = z.object({ eventId, address: relayAddress, expired: z.boolean() });
+const revision = z.object({ p_revision: botId });
+const phones = z.object({ p_account: relayPhone, p_peer: relayPhone });
+const eventKey = revision.extend({ p_event_id: eventId });
+export class RelayStoreError extends Error {
+  constructor(readonly reason: 'unavailable' | 'response') { super('Relay storage is unavailable.'); }
 }
+export type RelayDatabaseOptions = Pick<ReturnType<typeof databaseConfig>, 'url' | 'key'>;
+export type RelayFetch = (url: URL, request: RequestInit) => Promise<Response>;
 
-export function openRelayState(dir: string) {
-  const db = openPrivateRelayDatabase(dir);
-  db.exec(`CREATE TABLE IF NOT EXISTS relay_floors (scope TEXT PRIMARY KEY, floor TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS relay_addresses (scope TEXT PRIMARY KEY, address TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS relay_quotes (scope TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(scope,id));`);
-  const get = db.query('SELECT floor FROM relay_floors WHERE scope=?1');
-  const put = db.query('INSERT INTO relay_floors(scope,floor) VALUES(?1,?2) ON CONFLICT(scope) DO UPDATE SET floor=excluded.floor');
-  const getAddress = db.query('SELECT address FROM relay_addresses WHERE scope=?1');
-  const putAddress = db.query('INSERT INTO relay_addresses(scope,address) VALUES(?1,?2) ON CONFLICT(scope) DO UPDATE SET address=excluded.address');
-  const getQuote = db.query('SELECT value FROM relay_quotes WHERE scope=?1 AND id=?2 AND created>=?3');
-  const addQuote = db.query('INSERT OR IGNORE INTO relay_quotes(scope,id,value,created) VALUES(?1,?2,?3,?4)');
-  const cleanOld = db.query('DELETE FROM relay_quotes WHERE created<?1');
-  const trim = db.query('DELETE FROM relay_quotes WHERE scope=?1 AND rowid NOT IN (SELECT rowid FROM relay_quotes WHERE scope=?1 ORDER BY created DESC,rowid DESC LIMIT 128)');
-  const quoteAge = 24 * 60 * 60_000;
-  const updateQuote = db.transaction((scope: string, id: string, quote: RelayQuote) => {
-    const now = Date.now();
-    addQuote.run(scope, botId.parse(id), JSON.stringify(relayQuote.parse(quote)), now);
-    trim.run(scope);
-  });
+export function makeRelayDatabase({ url, key }: RelayDatabaseOptions, fetchImpl: RelayFetch = fetch) {
+  const origin = new URL(url);
+  async function rpc<I, O>(name: string, input: I, request: z.ZodType<I>, response: z.ZodType<O>, signal?: AbortSignal): Promise<O> {
+    const body = JSON.stringify(request.parse(input));
+    const timeout = AbortSignal.timeout(5_000);
+    const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    let reply: Response;
+    try {
+      // A timed-out write is ambiguous. Never repeat a claim or state mutation here.
+      reply = await fetchImpl(new URL(`/rest/v1/rpc/wa_relay_v1_${name}`, origin), { method: 'POST', body, signal: deadline, redirect: 'error',
+        headers: { apikey: key, 'Content-Type': 'application/json' } });
+    } catch { throw new RelayStoreError('unavailable'); }
+    if (!reply.ok) {
+      await reply.body?.cancel().catch(() => {});
+      throw new RelayStoreError('unavailable');
+    }
+    const result = response.safeParse(await reply.json().catch(() => undefined));
+    if (!result.success) throw new RelayStoreError('response');
+    return result.data;
+  }
   return {
-    floor: (scope: string) => savedFloor.safeParse(get.get(scope)).data?.floor,
-    putFloor: (scope: string, floor: string) => { put.run(scope, floorValue.parse(floor)); },
-    address: (scope: string) => observedAddress.safeParse(getAddress.get(scope)).data?.address,
-    putAddress: (scope: string, address: string) => { putAddress.run(scope, relayAddress.parse(address)); },
-    quote(scope: string, id: string) {
-      const value = storedQuote.safeParse(getQuote.get(scope, botId.parse(id), Date.now() - quoteAge)).data?.value;
-      return value === undefined ? undefined : relayQuote.safeParse(JSON.parse(value)).data;
+    async ready() {
+      await rpc('version', {}, z.strictObject({}), z.literal(1));
     },
-    putQuote: updateQuote,
-    prune(scopes: string[]) {
-      cleanOld.run(Date.now() - quoteAge);
-      // Values are bound; no addresses or identifiers go into SQL strings.
-      const active = JSON.stringify(scopes);
-      db.query('DELETE FROM relay_quotes WHERE scope NOT IN (SELECT value FROM json_each(?1))').run(active);
-      db.query('DELETE FROM relay_addresses WHERE scope NOT IN (SELECT value FROM json_each(?1))').run(active);
-      db.query('DELETE FROM relay_floors WHERE scope NOT IN (SELECT value FROM json_each(?1))').run(active);
+    list: () => rpc('list', {}, z.strictObject({}), z.array(storageRow).max(256)),
+    async get(account: string, peer: string) {
+      return (await rpc('get', { p_account: account, p_peer: peer }, phones, z.array(secretRow).max(1)))[0];
     },
-    close: () => db.close(),
+    save(row: z.infer<typeof secretRow>, previousDigest: string | null) {
+      return rpc('save', { p_account: row.account, p_peer: row.peer, p_bot: row.botId, p_service_account: row.serviceAccountId,
+        p_revision: row.revision, p_enabled_at: row.enabledAt, p_digest: row.digest, p_ciphertext: row.ciphertext, p_previous_digest: previousDigest, p_mcp_url: row.mcpUrl },
+      phones.extend({ p_bot: botId, p_service_account: botId, p_revision: botId, p_enabled_at: z.number().int().nonnegative(),
+        p_digest: relayDigest, p_ciphertext: secretRow.shape.ciphertext, p_previous_digest: relayDigest.nullable(), p_mcp_url: relayMcpUrl }),
+      z.enum(['saved', 'unchanged', 'conflict', 'superseded', 'not_found', 'endpoint_mismatch']));
+    },
+    confirm: (rev: string) => rpc('confirm', { p_revision: rev }, revision, z.boolean()),
+    disable: (account: string, peer: string, rev: string | null = null) => rpc('disable', { p_account: account, p_peer: peer, p_revision: rev },
+      phones.extend({ p_revision: botId.nullable() }), z.boolean()),
+    claim: (rev: string, digest: string, key: string, signal?: AbortSignal) => rpc('claim', { p_revision: rev, p_digest: digest, p_key: key },
+      revision.extend({ p_digest: relayDigest, p_key: relayDigest }), z.enum(['claimed', 'duplicate', 'inactive']), signal),
+    async job(rev: string) {
+      return (await rpc('job', { p_revision: rev }, revision, z.array(job).max(1)))[0];
+    },
+    enqueue: (rev: string, cursor: string, address: string) => rpc('enqueue', { p_revision: rev, p_event_id: cursor, p_address: address },
+      eventKey.extend({ p_address: relayAddress }), z.boolean()),
+    complete: (rev: string, cursor: string) => rpc('complete', { p_revision: rev, p_event_id: cursor }, eventKey, z.boolean()),
   };
 }
+export type RelayDatabase = ReturnType<typeof makeRelayDatabase>;
+export type RelayState = Pick<RelayDatabase, 'job' | 'enqueue' | 'complete'>;

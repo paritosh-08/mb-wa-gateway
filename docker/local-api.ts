@@ -53,7 +53,9 @@ const server = createServer(async (req, res) => {
     const apiKey = z.string().safeParse(req.headers.apikey);
     if (!apiKey.success || !timingSafeEqual(hash(apiKey.data), expected)) return send(res, 401);
     const table = /^\/rest\/v1\/(wa_messages|wa_groups|wa_dm_names|wa_recorded_dm_ids)$/.exec(url.pathname)?.[1];
-    if (table && req.method && verbs[table]?.includes(req.method)) {
+    const relayRpc = /^\/rest\/v1\/(rpc\/wa_relay_v1_(?:version|list|get|save|confirm|disable|claim|job|enqueue|complete))$/.exec(url.pathname)?.[1];
+    const path = table && req.method && verbs[table]?.includes(req.method) ? table : req.method === 'POST' ? relayRpc : undefined;
+    if (path) {
       const headers: Record<string, string> = { ...serviceHeaders };
       for (const name of ['content-type', 'prefer'] as const) {
         const value = z.string().safeParse(req.headers[name]);
@@ -61,7 +63,7 @@ const server = createServer(async (req, res) => {
       }
       const body = req.method === 'GET' ? undefined : await readBody(req);
       if (body === null) return send(res, 413);
-      const r = await fetch(`${rest}/${table}${url.search}`, { method: req.method, headers, body, redirect: 'error', signal: AbortSignal.timeout(8_000) });
+      const r = await fetch(`${rest}/${path}${url.search}`, { method: req.method, headers, body, redirect: 'error', signal: AbortSignal.timeout(8_000) });
       return send(res, r.status, Buffer.from(await r.arrayBuffer()), r.headers.get('content-type') ?? 'application/json');
     }
     const object = /^\/storage\/v1\/object\/wa-media\/([0-9a-f]{64})$/.exec(url.pathname)?.[1];

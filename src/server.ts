@@ -14,6 +14,7 @@ if (import.meta.main) {
   const store = makeStore(db);
   const log: Logger = message => console.error(message);
   const dmRelay = configuredRelay(process.env, log);
+  await dmRelay?.ready();
   const recorder = makeRecorder({ makeSocket: whatsappFactory(authDir, log), store, hosted: db.hosted, log, recovery: savedWhatsAppLink(authDir), dmRelay });
   const adminPage = serveAdminUi ? {
     advertisedPort, html: await readFile(new URL('../dist/admin.html', import.meta.url)),

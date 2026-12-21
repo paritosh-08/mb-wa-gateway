@@ -1,5 +1,5 @@
 import makeWASocket, { Browsers, DisconnectReason, downloadMediaMessage, jidNormalizedUser, proto, useMultiFileAuthState } from 'baileys';
-import type { AnyMessageContent, WAMessage } from 'baileys';
+import type { AnyMessageContent } from 'baileys';
 import pino from 'pino';
 import { mkdir, chmod, rm, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -121,22 +121,21 @@ export function whatsappFactory(authDir: string, log: Logger = () => {}): Socket
       flushAuth: () => pendingAuth,
       relayAccount: () => phoneFromWhatsApp(jidNormalizedUser(socket.user?.id)),
       relayPeerPhone,
-      async relaySend(peer, expectedPhone, { text, files }, quote, authorized) {
-        const quoted: WAMessage | undefined = quote?.key.remoteJid === peer ? quote : undefined;
+      async relaySend(peer, expectedPhone, { text, files }, authorized) {
         const [first, ...rest] = files;
-        const send = async (content: AnyMessageContent, quoted?: WAMessage) => {
-          if (!authorized() || await relayPeerPhone(peer) !== expectedPhone || !authorized()) return false;
-          const receipt = await socket.sendMessage(peer, content, quoted ? { quoted } : undefined);
+        const send = async (content: AnyMessageContent) => {
+          if (!await authorized() || await relayPeerPhone(peer) !== expectedPhone || !await authorized() || await relayPeerPhone(peer) !== expectedPhone) return false;
+          const receipt = await socket.sendMessage(peer, content);
           return waSendReceipt.safeParse(receipt).success;
         };
         // Preserve longer posts rather than truncate them to the caption limit.
         const useCaption = first && text.length <= 1_024;
         if (!useCaption && text) {
           // Do not fetch a bot-supplied URL to build an outbound preview.
-          if (!await send({ text, linkPreview: null }, quoted)) return { kind: 'delivery-unknown' };
+          if (!await send({ text, linkPreview: null })) return { kind: 'delivery-unknown' };
         }
         if (first && !await send({ document: first.bytes, mimetype: first.mimeType, fileName: first.fileName,
-          caption: useCaption ? text || undefined : undefined }, useCaption ? quoted : undefined)) return { kind: 'delivery-unknown' };
+          caption: useCaption ? text || undefined : undefined })) return { kind: 'delivery-unknown' };
         for (const file of rest) {
           if (!await send({ document: file.bytes, mimetype: file.mimeType, fileName: file.fileName })) return { kind: 'delivery-unknown' };
         }

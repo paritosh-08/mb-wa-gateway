@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { z } from 'zod';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
-import { makePromptqlMcpAsk } from '../src/promptql-relay-mcp.ts';
+import { makePromptqlMcpAsk, makePromptqlMcpCall, makePromptqlMcpRead } from '../src/promptql-relay-mcp.ts';
 
 const config = { endpoint: 'https://example.invalid/mcp?project-name=relay-fixture', token: 'fixture-scoped-token' };
 const botId = '4ee0b20f-9862-4ddb-b344-f723bffb878a';
@@ -36,7 +36,7 @@ function fixture({ output = receipt as unknown, sse = false, rejectWrite = false
       default: throw new Error(`unexpected RPC call: ${data.method}`);
     }
   };
-  return { calls, requests, ask: makePromptqlMcpAsk(config, fetch) };
+  return { calls, requests, ask: makePromptqlMcpAsk(config, fetch), read: makePromptqlMcpRead(makePromptqlMcpCall(config, fetch)) };
 }
 
 for (const sse of [false, true]) test(`submits only one exact continuation over MCP ${sse ? 'SSE' : 'JSON'}`, async () => {
@@ -96,4 +96,17 @@ test('no fallback for missing bot, aborted call, redirect, or unsafe configurati
   for (const endpoint of ['http://example.invalid/mcp', 'https://secret@example.invalid/mcp', 'https://example.invalid/mcp?token=secret']) {
     expect(() => makePromptqlMcpAsk({ ...config, endpoint })).toThrow('Invalid PromptQL MCP relay configuration');
   }
+});
+
+
+test('checks bounded target access without writing, and waits with the exact MCP receipt', async () => {
+  const signal = new AbortController().signal;
+  const access = fixture({ output: { project_name: 'relay-fixture', interactions: [], artifacts: [] } });
+  expect(await access.read.canRead(botId, signal)).toBe(true);
+  expect(access.calls.at(-1)?.params).toEqual({ name: 'get_promptql_thread_detail', arguments: { thread_id: botId, thread_event_id: '9223372036854775807' } });
+  const wait = fixture({ output: { status: 'completed', message: 'reply', artifacts: [] }, sse: true });
+  expect(await wait.read.wait(botId, receipt.thread_event_id, signal)).toEqual({ status: 'completed', message: 'reply', artifacts: [] });
+  expect(wait.calls.at(-1)?.params).toEqual({ name: 'get_latest_promptql_thread_response', arguments: { thread_id: botId, thread_event_id: receipt.thread_event_id } });
+  const malformed = fixture({ output: { status: 'completed', message: 2, artifacts: [] } });
+  expect(await malformed.read.wait(botId, receipt.thread_event_id, signal)).toBeUndefined();
 });

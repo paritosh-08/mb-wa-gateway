@@ -1,8 +1,7 @@
 import { z } from 'zod';
 import type { makePromptqlMcpCall } from './promptql-relay-mcp.ts';
 
-const list = z.object({ artifacts: z.array(z.unknown()).max(2048) });
-const meta = z.object({ identifier: z.string().max(128), artifact_id: z.uuid(), version: z.number().int().nonnegative(), size_bytes: z.number().int().nonnegative(), created_at: z.iso.datetime({ offset: true }) });
+const meta = z.object({ identifier: z.string().max(128), artifact_reference: z.object({ artifact_id: z.uuid(), version: z.number().int().nonnegative() }) });
 const textBlock = z.object({ type: z.literal('text'), text: z.string() });
 const dataBlock = z.object({ type: z.enum(['image', 'audio']), data: z.string(), mimeType: z.string() });
 const resource = z.object({ type: z.literal('resource'), resource: z.object({ text: z.string().optional(), blob: z.string().optional(), mimeType: z.string().optional() }) });
@@ -25,10 +24,10 @@ function decode(raw: unknown, limit: number) {
   return bytes.length && bytes.length <= limit && bytes.toString('base64') === b64 ? { bytes, mime, ext } : undefined;
 }
 
-// SEPT's outbound pattern: resolve exact inline identifiers, pin artifact ID/version,
+// SEPT's outbound pattern: resolve exact inline identifiers, use MCP response artifact ID/version,
 // put message text on the first document, and fail missing attachments independently.
 export function makeRelayArtifacts(call: ReturnType<typeof makePromptqlMcpCall>) {
-  return async (botId: string, text: string, postedAt: number, signal: AbortSignal): Promise<OutboundPost> => {
+  return async (text: string, artifacts: unknown[], signal: AbortSignal): Promise<OutboundPost> => {
     const ids = new Set<string>();
     // Ignore backtick code, which PromptQL also treats as literal rather than an artifact reference.
     const cleaned = text.replace(/(`+)[\s\S]*?\1|<artifact\b[^<>\r\n]*\/\s*>/g, (tag: string) => {
@@ -39,20 +38,17 @@ export function makeRelayArtifacts(call: ReturnType<typeof makePromptqlMcpCall>)
       if (identifiers.length !== 1 || !id || !/^[A-Za-z0-9_.-]{1,128}$/.test(id)) return tag;
       ids.add(id);
       return '';
-    }).replace(/\n{3,}/g, '\n\n').trim();
-    if (!ids.size) return { text: cleaned, files: [] };
-    const result = await call('list_promptql_thread_artifact_metadata', { thread_id: botId }, signal);
-    const artifacts = !result.result?.isError && list.safeParse(result.result?.structuredContent).data?.artifacts || [];
+    });
+    if (!ids.size) return { text, files: [] };
     const matches = artifacts.flatMap(raw => { const value = meta.safeParse(raw).data; return value ? [value] : []; });
     const files: OutboundPost['files'][number][] = [];
     let left = maxBytes;
     for (const id of [...ids].slice(0, 3)) {
       const candidates = matches.filter(item => item.identifier === id);
-      const item = candidates[0];
-      // Inline identifiers do not name a version. Don't attach a replacement created
-      // after this post, or an ambiguous identifier.
-      if (signal.aborted || candidates.length !== 1 || !item || Date.parse(item.created_at) > postedAt || item.size_bytes > left) continue;
-      const got = await call('download_promptql_artifact', { artifact_id: item.artifact_id, version: item.version }, signal);
+      const item = candidates[0]?.artifact_reference;
+      // A reply must cite an exact ID and version. Do not fall back to other versions.
+      if (signal.aborted || candidates.length !== 1 || !item) continue;
+      const got = await call('download_promptql_artifact', item, signal);
       const content = z.tuple([z.unknown()]).safeParse(got.result?.content);
       if (got.result?.isError || !content.success) continue;
       const payload = decode(content.data[0], left);
@@ -62,6 +58,6 @@ export function makeRelayArtifacts(call: ReturnType<typeof makePromptqlMcpCall>)
     }
     const missing = ids.size - files.length;
     const notice = missing ? `(${missing} ${missing === 1 ? 'attachment could' : 'attachments could'} not be sent.)` : '';
-    return { text: [cleaned, notice].filter(Boolean).join('\n\n'), files };
+    return { text: [cleaned.trim() ? cleaned : '', notice].filter(Boolean).join('\n\n'), files };
   };
 }

@@ -1,198 +1,152 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { makeDmRelay } from '../src/dm-relay.ts';
-import type { RelayQuote } from '../src/dm-relay.ts';
 import { makeRelayFeed } from '../src/relay-feed.ts';
-import { openRelayState } from '../src/relay-state.ts';
-import { fileClaims } from '../src/relay.ts';
 import { makeRelayArtifacts } from '../src/relay-artifacts.ts';
 import { configuredRelay } from '../src/relay-runtime.ts';
-import type { VisiblePost } from '../src/relay-visible-posts.ts';
-import type { OutboundPost } from '../src/relay-artifacts.ts';
-
+import { fakeRelayDb, fixtureDb, fixtureMcpUrl, memoryRelayState } from './relay-db-fixture.ts';
+import type { McpReply } from '../src/promptql-relay-mcp.ts';
 const account = '+15550100200';
-const stamp = Math.floor(Date.now() / 1_000) * 1_000;
-const alpha = { account, peer: '+15550100201', botId: '53d9038a-a851-44bb-b2d2-aae78e7707d5', revision: 'a1', enabledAt: stamp - 5_000 };
-const beta = { account, peer: '+15550100202', botId: '5bded0dc-258d-401b-9f82-49526e84d374', revision: 'b1', enabledAt: stamp - 5_000 };
-const alphaJid = '1111@lid';
-const betaJid = '15550100202@s.whatsapp.net';
-const peerPhone = async (address: string) => address === alphaJid ? alpha.peer : address === betaJid ? beta.peer : undefined;
-const alphaInput = '491ec427-1b0a-4b7a-be03-3114c7bb6dd1';
-const betaInput = '0beed84b-d6bb-468d-b32b-5f383f76c887';
-const document = '14cb096e-c719-4d23-9caf-1699a90c4e15';
-const laterDocument = '6444d9bb-0af5-447e-894c-668c82052acd';
-const uncitedDocument = '1da2cd6a-7ee4-44f9-b525-feacd28ca592';
-const post = (eventId: string, text: string, rest: Partial<VisiblePost> = {}): VisiblePost => ({ eventId, text, postedAt: stamp + 10, ...rest });
-const row = (remoteJid: string, id: string, text: string) => ({ key: { remoteJid, remoteJidAlt: remoteJid === alphaJid ? '15550100201@s.whatsapp.net' : undefined, id, fromMe: false }, message: { conversation: text }, messageTimestamp: stamp / 1_000 });
+const alpha = { account, peer: '+15550100201', botId: '53d9038a-a851-44bb-b2d2-aae78e7707d5', revision: '976e193b-bbfc-4eb0-8e07-7f44122082cf', enabledAt: 1 };
+const beta = { account, peer: '+15550100202', botId: '5bded0dc-258d-401b-9f82-49526e84d374', revision: 'd67554c4-65ed-4e7e-b53b-dd9c83fa7aa5', enabledAt: 1 };
+const alphaJid = '1111@lid', betaJid = '15550100202@s.whatsapp.net';
+const doc = '14cb096e-c719-4d23-9ac4-6690c3c5b655';
+const missing = '15cb096e-c719-4d23-9ac4-6690c3c5b655';
+const completed = (message: string): McpReply => ({ status: 'completed', message, artifacts: [] });
+async function until(predicate: () => boolean | Promise<boolean>) {
+  for (let n = 0; n < 120; n++) { if (await predicate()) return; await Bun.sleep(5); }
+  throw new Error('Expected relay test transition did not occur');
+}
+function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => Promise<McpReply | undefined>) {
+  const socket = new AbortController();
+  const state = memoryRelayState();
+  const claims = new Set<string>();
+  const wires: unknown[][] = [], downloads: unknown[][] = [], logs: string[] = [], lookups: string[][] = [];
+  let routes = [alpha, beta];
+  let lease = new AbortController();
+  let alphaPhone = alpha.peer;
+  let uncertain = false;
+  const render = makeRelayArtifacts(async (name, args) => {
+    downloads.push([name, args]);
+    return { called: true, result: { content: [{ type: 'text', text: 'fixture bytes' }] } };
+  });
+  const open = () => makeRelayFeed({ state, bindings: () => routes, log: line => logs.push(line), async transports(route) {
+    const signal = lease.signal;
+    return { signal,
+      async current() { return !signal.aborted && routes.some(x => x.revision === route.revision); },
+      async claim(key) {
+        if (signal.aborted || !routes.some(x => x.revision === route.revision)) return undefined;
+        if (claims.has(key)) return false;
+        claims.add(key); return true;
+      },
+      wait: async (id, cursor, signal) => { lookups.push([id, cursor]); return wait(id, cursor, signal); }, render };
+  } })({ account, signal: socket.signal, current: () => true,
+    peerPhone: async address => address === alphaJid ? alphaPhone : address === betaJid ? beta.peer : undefined,
+    async send(peer, phone, content, guard) {
+      expect(await guard()).toBe(true);
+      wires.push([peer, phone, content.text, content.files.map(file => file.bytes.toString())]);
+      if (uncertain) throw new Error('unknown');
+      return { kind: 'sent' };
+    },
+  });
+  return { state, open, wires, downloads, logs, lookups, socket, revoke() { routes = [beta]; }, rotate() { lease.abort(); lease = new AbortController(); },
+    misroute() { alphaPhone = beta.peer; }, uncertain() { uncertain = true; } };
+}
 
-test('two DMs mirror separate posts, exact quote targets, and only cited pinned artifacts across restart', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mcp-relay-feed-'));
-  let state = openRelayState(dir);
-  let controller = new AbortController();
-  try {
-    const events = new Map<string, VisiblePost[]>([[alpha.botId, [post('2', 'pre-existing, not backfill')]], [beta.botId, [post('3', 'also not backfill')]]]);
-    const requests: unknown[][] = [];
-    const wires: { peer: string; text: string; files: string[]; quote?: RelayQuote }[] = [];
-    const logs: string[] = [];
-    const bindings = () => [alpha, beta];
-    const claim = fileClaims(dir);
-    const ask = makeDmRelay({ readBindings: bindings, claim, async ask(route, text) {
-      requests.push([route.botId, text]);
-      return { kind: 'accepted', handle: { botId: route.botId, eventId: route.botId === alpha.botId ? '4' : '5' } };
-    } });
-    const render = makeRelayArtifacts(async (name, args) => {
-      requests.push([name, args]);
-      if (name === 'list_promptql_thread_artifact_metadata') {
-        expect(args).toEqual({ thread_id: beta.botId });
-        return { called: true, result: { content: [], structuredContent: { artifacts: [
-          { identifier: 'cited', version: 0, artifact_id: document, size_bytes: 12, created_at: new Date(stamp).toISOString() },
-          { identifier: 'changed', version: 1, artifact_id: laterDocument, size_bytes: 12, created_at: new Date(stamp + 100).toISOString() },
-          { identifier: 'uncited', version: 0, artifact_id: uncitedDocument, size_bytes: 12, created_at: new Date(stamp).toISOString() },
-        ] } } };
-      }
-      expect(name).toBe('download_promptql_artifact');
-      expect(args).toEqual({ artifact_id: document, version: 0 });
-      return { called: true, result: { content: [{ type: 'text', text: 'cited bytes' }] } };
-    });
-    const reader = {
-      async isPrivate(id: string) { return events.has(id); },
-      async watermark(id: string) { return events.get(id)?.at(-1)?.eventId; },
-      async inputMessageId(id: string, eventId: string) {
-        return id === alpha.botId && eventId === '4' ? alphaInput : id === beta.botId && eventId === '5' ? betaInput : undefined;
-      },
-      async page(id: string, floor: string) {
-        const posts = (events.get(id) ?? []).filter(p => BigInt(p.eventId) > BigInt(floor));
-        return { posts, floor: posts.at(-1)?.eventId ?? floor, more: false };
-      },
-    };
-    const open = () => makeRelayFeed({ bindings, transports: () => ({ reader, render }), claim, state, log: item => logs.push(item) })({ account, signal: controller.signal, current: () => true, peerPhone,
-      async send(peer, expectedPhone, content, quote, authorized) {
-        expect(authorized()).toBe(true);
-        expect(await peerPhone(peer)).toBe(expectedPhone);
-        wires.push({ peer, text: content.text, files: content.files.map(file => file.bytes.toString()), quote });
-        return { kind: 'sent' };
-      },
-    });
-    const first = open();
-    const upsert = () => ask({ account, signal: controller.signal, current: id => id === account, submit: first.submit,
-      event: { type: 'notify', messages: [row(alphaJid, 'input-a', 'alpha prompt'), row(betaJid, 'input-b', 'beta prompt')] } });
-    await first.tick();
-    expect(wires).toEqual([]);
-    expect(await upsert()).toEqual(['posted', 'posted']);
-    expect(await upsert()).toEqual(['duplicate', 'duplicate']);
-    events.get(alpha.botId)?.push(post('6', 'alpha progress', { quoteId: alphaInput }), post('9', 'alpha final', { quoteId: betaInput }));
-    events.get(beta.botId)?.push(post('7', 'beta progress'), post('8', 'too old', { postedAt: beta.enabledAt }));
-    await first.tick();
-    expect(wires.filter(w => w.peer === alphaJid).map(w => [w.text, w.quote?.key.id])).toEqual([['alpha progress', 'input-a'], ['alpha final', undefined]]);
-    expect(wires.filter(w => w.peer === betaJid).map(w => w.text)).toEqual(['beta progress']);
-    controller.abort();
-    state.close();
-    state = openRelayState(dir);
-    controller = new AbortController();
-    events.get(beta.botId)?.push(post('10', 'beta final `<artifact identifier="uncited" />` <artifact identifier="cited" /> <artifact identifier="changed" />', { quoteId: betaInput }));
-    const second = open();
-    await second.tick();
-    await second.tick();
-    expect(wires).toHaveLength(4);
-    expect(wires.at(-1)).toEqual({ peer: betaJid, text: 'beta final `<artifact identifier="uncited" />`\n\n(1 attachment could not be sent.)',
-      files: ['cited bytes'], quote: { key: { id: 'input-b', remoteJid: betaJid, fromMe: false }, message: { conversation: 'beta prompt' } } });
-    expect(requests.slice(0, 2).sort()).toEqual([[alpha.botId, 'alpha prompt'], [beta.botId, 'beta prompt']].sort());
-    expect(requests.slice(2)).toEqual([['list_promptql_thread_artifact_metadata', { thread_id: beta.botId }], ['download_promptql_artifact', { artifact_id: document, version: 0 }]]);
-    expect(logs).toEqual([]);
-  } finally { controller.abort(); state.close(); rmSync(dir, { recursive: true, force: true }); }
+test('only completed MCP replies are forwarded, by saved cursor and DM, with exact cited artifact versions', async () => {
+  let alphaWaits = 0;
+  const f = fixture(async (id, cursor) => {
+    if (id === beta.botId) { expect(cursor).toBe('8'); return completed('  beta answer\n\n\n  next paragraph  '); }
+    expect(cursor).toBe('4');
+    if (++alphaWaits === 1) return { status: 'analyzing', message: 'not a final answer', artifacts: [] };
+    return { ...completed('alpha answer `<artifact identifier="literal" />` <artifact identifier="cited" /> <artifact identifier="missing" />'),
+      artifacts: [{ identifier: 'cited', artifact_reference: { artifact_id: doc, version: 0 } },
+        { identifier: 'missing', artifact_reference: { artifact_id: missing } },
+        { identifier: 'uncited', artifact_reference: { artifact_id: missing, version: 3 } }] };
+  });
+  const one = f.open();
+  await one.tick();
+  expect(f.wires).toEqual([]);
+  expect(await one.submit(alpha, alphaJid, async () => '4')).toBe(true);
+  expect(await one.submit(alpha, alphaJid, async () => { throw new Error('overlapped ask'); })).toBe(false);
+  expect(await one.submit(beta, betaJid, async () => '8')).toBe(true);
+  await one.tick();
+  await until(() => f.wires.length === 1 && f.lookups.length === 2);
+  const betaWire = [betaJid, beta.peer, '  beta answer\n\n\n  next paragraph  ', []];
+  expect(f.wires[0]).toEqual(betaWire);
+  const restarted = f.open();
+  await restarted.tick();
+  await until(async () => !await f.state.job(alpha.revision));
+  expect(f.wires).toEqual([betaWire,
+    [alphaJid, alpha.peer, 'alpha answer `<artifact identifier="literal" />`  \n\n(1 attachment could not be sent.)', ['fixture bytes']]]);
+  expect(f.downloads).toEqual([['download_promptql_artifact', { artifact_id: doc, version: 0 }]]);
+  f.socket.abort();
 });
 
-test('rebind or disconnect during a slow outbound operation prevents send; ambiguous sends never repeat', async () => {
-  for (const stop of ['rebind', 'disconnect', 'lid-changed', 'send-unknown'] as const) {
-    const dir = mkdtempSync(join(tmpdir(), 'mcp-relay-guard-'));
-    const state = openRelayState(dir);
-    const controller = new AbortController();
-    try {
-      let routes = [alpha];
-      let sends = 0, mappedPeer = alpha.peer;
-      const started = Promise.withResolvers<void>(), proceed = Promise.withResolvers<OutboundPost>();
-      const notices: string[] = [];
-      const feed = makeRelayFeed({ bindings: () => routes, state, claim: fileClaims(dir), log: line => notices.push(line),
-        transports: () => ({
-          reader: { async isPrivate() { return true; }, async inputMessageId() { return undefined; }, async watermark() { return '4'; },
-            async page(_, floor) { return { posts: floor === '4' ? [post('5', 'one post')] : [], floor: '5', more: false }; } },
-          render: async () => { started.resolve(); return proceed.promise; },
-        }),
-      })({ account, signal: controller.signal, current: () => true, peerPhone: async () => mappedPeer, async send() { sends++; throw new Error('uncertain'); } });
+test('a changed mapping, revocation or disconnect blocks a response in flight; rotation keeps the receipt', async () => {
+  for (const change of ['misroute', 'revoke', 'disconnect', 'rotate'] as const) {
+    const running = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+    const waited = Promise.withResolvers<void>();
+    let call = 0;
+    const f = fixture(async () => {
+      if (++call === 1) { running.resolve(); await finish.promise; }
+      waited.resolve();
+      return completed('guarded reply');
+    });
+    const feed = f.open();
+    await feed.submit(alpha, alphaJid, async () => '5');
+    await feed.tick();
+    await running.promise;
+    if (change === 'disconnect') f.socket.abort(); else f[change]();
+    finish.resolve();
+    await waited.promise;
+    await Bun.sleep(15);
+    expect(f.wires).toEqual([]);
+    if (change === 'rotate') {
       await feed.tick();
-      await feed.tick();
-      expect(sends).toBe(0);
-      await feed.submit(alpha, { key: { id: 'observed', remoteJid: alphaJid, fromMe: false }, message: { conversation: 'input' } }, async () => '4');
-      const scan = feed.tick();
-      await started.promise;
-      if (stop === 'rebind') routes = [{ ...alpha, revision: 'a2', botId: beta.botId }];
-      if (stop === 'disconnect') controller.abort();
-      if (stop === 'lid-changed') mappedPeer = beta.peer;
-      proceed.resolve({ text: 'one post', files: [] });
-      await scan;
-      if (stop === 'send-unknown') await feed.tick();
-      expect(sends).toBe(stop === 'send-unknown' ? 1 : 0);
-      expect(notices).toEqual(stop === 'send-unknown' ? ['DM relay send outcome unknown.'] : []);
-    } finally { controller.abort(); state.close(); rmSync(dir, { recursive: true, force: true }); }
+      await until(async () => !await f.state.job(alpha.revision));
+      expect(f.lookups).toEqual([[alpha.botId, '5'], [alpha.botId, '5']]);
+      expect(f.wires).toHaveLength(1);
+    }
+    f.socket.abort();
   }
 });
 
-test('rotating a PAT aborts an old read but keeps its cursor, queued post and quote anchor', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mcp-relay-rotation-'));
-  const state = openRelayState(dir);
-  const socket = new AbortController();
-  let lease = new AbortController();
-  const reading = Promise.withResolvers<void>(), unpause = Promise.withResolvers<void>();
-  const floors: string[] = [], delivered: string[][] = [];
-  const reader = {
-    async isPrivate() { return true; }, async inputMessageId() { return alphaInput; },
-    async watermark() { return '4'; },
-    async page(_id: string, floor: string, signal: AbortSignal) {
-      floors.push(floor);
-      if (floors.length === 1) {
-        reading.resolve();
-        await unpause.promise;
-        expect(signal.aborted).toBe(true);
-      }
-      return { posts: floor === '4' ? [post('5', 'quoted progress', { quoteId: alphaInput })] : [], floor: '5', more: false };
-    },
-  };
-  try {
-    const feed = makeRelayFeed({ bindings: () => [alpha], state, claim: fileClaims(dir), log: () => {},
-      transports: () => ({ reader, signal: lease.signal, render: async (_, text) => ({ text, files: [] }) }),
-    })({ account, signal: socket.signal, current: () => true, peerPhone, async send(peer, _phone, content, quote) {
-      delivered.push([peer, content.text, quote?.key.id ?? 'no quote']);
-      return { kind: 'sent' };
-    } });
-    await feed.submit(alpha, { key: { id: 'original', remoteJid: alphaJid, fromMe: false }, message: { conversation: 'incoming' } }, async () => '5');
-    const oldWork = feed.tick();
-    await reading.promise;
-    lease.abort();
-    lease = new AbortController();
-    unpause.resolve();
-    await oldWork;
-    expect(delivered).toEqual([]);
-    await feed.tick();
-    expect(floors).toEqual(['4', '4']);
-    expect(delivered).toEqual([[alphaJid, 'quoted progress', 'original']]);
-  } finally { socket.abort(); lease.abort(); state.close(); rmSync(dir, { recursive: true, force: true }); }
+test('approval is never forwarded or granted; an uncertain send is not retried', async () => {
+  let answer: McpReply = { status: 'waiting_approval', message: 'private approval payload', artifacts: [] };
+  const f = fixture(async () => answer);
+  const feed = f.open();
+  f.uncertain();
+  await feed.submit(alpha, alphaJid, async () => '5');
+  await feed.tick();
+  await until(() => f.lookups.length === 1);
+  expect(f.wires).toEqual([]);
+  expect(await f.state.job(alpha.revision)).toBeDefined();
+  answer = completed('one attempt');
+  const restarted = f.open();
+  await restarted.tick();
+  await until(async () => !await f.state.job(alpha.revision));
+  await feed.tick();
+  expect(f.wires).toHaveLength(1);
+  expect(f.logs).toEqual(['DM relay send outcome unknown.']);
+  f.socket.abort();
 });
 
-test('normal runtime defaults off and a configured gateway starts with no enabled DMs', () => {
+test('normal runtime defaults off; configured relay requires the installed Supabase schema', async () => {
   expect(configuredRelay({}, () => {})).toBeUndefined();
-  expect(() => configuredRelay({ RELAY_PROJECT_ID: alpha.botId }, () => {})).toThrow('Incomplete');
-  const dir = mkdtempSync(join(tmpdir(), 'mcp-relay-settings-'));
-  try {
-    const wa = join(dir, 'wa');
-    mkdirSync(wa);
-    const env = { RELAY_CLAIMS_DIR: join(wa, 'claims'), WA_AUTH_DIR: wa, RELAY_GRAPHQL_URL: 'https://fixture.invalid/v1/graphql',
-      RELAY_MCP_URL: 'https://fixture.invalid/mcp?project-name=fixture', RELAY_DATA_ENCRYPTION_KEY: 'a'.repeat(64), RELAY_PROJECT_ID: alpha.botId };
-    expect(() => configuredRelay({ ...env, API_ACCESS_TOKEN: env.RELAY_DATA_ENCRYPTION_KEY }, () => {})).toThrow('own key');
-    expect(() => configuredRelay(env, () => {})).toThrow('separate private directory');
-    const relay = configuredRelay({ ...env, RELAY_CLAIMS_DIR: join(dir, 'relay') }, () => {});
-    expect(relay?.registrations.list()).toEqual([]);
-    relay?.close();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  expect(() => configuredRelay({ RELAY_DATA_ENCRYPTION_KEY: 'invalid' }, () => {})).toThrow('Incomplete');
+  const env = { ...fixtureDb, RELAY_DATA_ENCRYPTION_KEY: 'a'.repeat(64), RELAY_MCP_URL: fixtureMcpUrl };
+  expect(() => configuredRelay({ ...env, RELAY_MCP_URL: undefined }, () => {})).toThrow('Incomplete');
+  expect(() => configuredRelay({ ...env, RELAY_DATA_ENCRYPTION_KEY: undefined }, () => {})).toThrow('Incomplete');
+  for (const RELAY_MCP_URL of ['https://example.test/mcp?project-name=fixture', fixtureMcpUrl.replace('https:', 'http:'),
+    fixtureMcpUrl + '&token=not-allowed', fixtureMcpUrl + '#fragment', 'https://data.prompt.ql.app/']) {
+    expect(() => configuredRelay({ ...env, RELAY_MCP_URL }, () => {})).toThrow('Incomplete');
+  }
+  const db = fakeRelayDb();
+  expect(() => configuredRelay({ ...env, API_ACCESS_TOKEN: env.RELAY_DATA_ENCRYPTION_KEY }, () => {})).toThrow('own key');
+  const relay = configuredRelay(env, () => {}, { databaseFetch: db.databaseFetch });
+  db.outage.add('version');
+  await expect(relay!.ready()).rejects.toThrow('Apply the relay migration at install time');
+  db.outage.clear();
+  await relay!.ready();
+  expect(await relay?.registrations.list()).toEqual([]);
+  relay?.close();
 });

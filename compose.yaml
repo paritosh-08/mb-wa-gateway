@@ -56,6 +56,7 @@ services:
       - ./docker/init.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
       - ./supabase/migrations/20261216000400_wa_gateway_baseline.sql:/docker-entrypoint-initdb.d/02-gateway.sql:ro
       - ./supabase/migrations/20261216000500_wa_private_media.sql:/docker-entrypoint-initdb.d/03-private-media.sql:ro
+      - ./supabase/migrations/20261221000100_wa_relay.sql:/docker-entrypoint-initdb.d/04-relay.sql:ro
     networks: [local-db]
     healthcheck:
       test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'wa_dev']
