@@ -55,7 +55,7 @@ Before you link for hosted storage, confirm you're authorized to store the numbe
 
 ## Deploy the API-only gateway
 
-Use the Docker target `gateway-api`, or pull a versioned image after it has been published. Neither `just up` nor `just up-hosted` starts this target. The [gateway API guide](docs/gateway-api.md) covers authenticated management, hosted Supabase settings, and the persistent `/data/wa-auth` mount. Keep the management API behind trusted HTTPS and run only one gateway against a saved link.
+Use the Docker target `gateway-api`, or pull a versioned image after it has been published. Neither `just up` nor `just up-hosted` starts this target. The [gateway API reference](docs/gateway-api.md) covers all routes, including DM relay, with request and response fields, error codes, and deployment settings. Keep the management API behind trusted HTTPS and run only one gateway against a saved link.
 
 The browser recorder uses the same management API and bearer token authentication. The API is always on; only the browser page is optional. There is no admin username or password. Both modes link with a phone pairing code and have the same [saved-link recovery](docs/gateway-api.md#saved-link-recovery) behavior.
 
