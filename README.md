@@ -49,6 +49,12 @@ Before you link for hosted storage, confirm you're authorized to store the numbe
 
 The local test page calls the same [gateway API](docs/gateway-api.md) as a future PromptQL HTTP integration. Use the Docker target `gateway-api` for API-only mode; it exposes no browser page. Both modes link with a phone pairing code. [Saved-link recovery](docs/gateway-api.md#saved-link-recovery) runs at startup in both modes. `just up` and `just up-hosted` still use the local browser recorder.
 
+## CI and image releases
+
+GitHub Actions runs the typecheck, synthetic tests, and a Docker build of `gateway-api` on pull requests and pushes to `main`. These checks do not publish or need WhatsApp or Supabase credentials.
+
+For a release, push a SemVer Git tag such as `v0.1.0` or `v0.1.0-rc.1` on a reviewed commit from `main`. After checks pass, GitHub Actions publishes the API-only image to `ghcr.io/paritosh-08/mb-wa-gateway` for Linux AMD64 and ARM64. Pull a specific version such as `ghcr.io/paritosh-08/mb-wa-gateway:0.1.0` for a deployment you can reproduce. Stable releases also update `latest`; prereleases publish the version tag only. Publishing does not deploy the gateway. Leave the package private and grant package access to the accounts that need to pull it. The local fixture and browser recorder images are built locally, not published by this workflow.
+
 ## Tests
 
 Install Bun 1.5.0 (the version pinned in `package.json` and Docker), then run `just setup` and `just check`. The latter runs the strict TypeScript check and synthetic tests without Supabase credentials or a WhatsApp link. Use `just typecheck` or `just test` to run either check separately. The test command also builds the typed browser script into the HTML asset.
