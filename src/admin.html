@@ -54,7 +54,7 @@ async function refresh() {
     e('pairing').textContent = s.hosted ? 'Link WhatsApp for cloud capture' : '1. Link a test number';
     e('consent').textContent = s.hosted ? 'I’m authorized to store new and available past messages from all DMs and groups on this number in this project.' : 'I’m using a spare number and test chats only.';
     e('link').disabled = false;
-    e('state').textContent = `Status: ${s.connection} · history batches received: ${s.historyBatches} · write failures: ${s.writeFailures} · group sync failures: ${s.groupSyncFailures} · DM name sync failures: ${s.dmSyncFailures} · media failures: ${s.mediaFailures}`;
+    e('state').textContent = `Status: ${s.connection} · history batches received: ${s.historyBatches} · write failures: ${s.writeFailures} · group sync failures: ${s.groupSyncFailures} · DM name sync failures: ${s.dmSyncFailures} · media failures: ${s.mediaFailures} · media skipped (queue full): ${s.mediaSkipped}`;
     e('error').textContent = s.lastError ?? '';
     e('code').textContent = s.code ? `Pairing code: ${s.code}` : '';
     if (s.qrReady && (!previouslyReady || Date.now() - qrFetch > 8_000)) {

@@ -11,9 +11,10 @@ const dm = '1000@lid';
 const group = '2000@g.us';
 const epoch = 1_800_000_000_000;
 const text = { conversation: 'fixture' };
-const photo = { imageMessage: { mimetype: 'image/jpeg', caption: 'Attachment caption' } };
+const locator = { directPath: '/synthetic-media', mediaKey: Buffer.alloc(32) };
+const photo = { imageMessage: { ...locator, mimetype: 'image/jpeg', caption: 'Attachment caption' } };
 const msg = (id, jid = dm, message = text, ts = epoch / 1_000 + 10) => ({ key: { id, remoteJid: jid, fromMe: false }, message, messageTimestamp: ts });
-const voice = { audioMessage: { mimetype: 'audio/ogg; codecs=opus', ptt: true } };
+const voice = { audioMessage: { ...locator, mimetype: 'audio/ogg; codecs=opus', ptt: true } };
 const document = { documentWithCaptionMessage: { message: { documentMessage: { mimetype: 'text/html', caption: 'Fixture doc', fileName: 'unsafe.html' } } } };
 
 test('one config accepts either hosted Supabase or the exact Docker-local endpoint', () => {
@@ -98,7 +99,8 @@ test('hosted recorder imports history automatically, dedupes replay, and stores 
   await recorder.drain();
   assert.deepEqual([...rows.keys()], ['dm-history', 'group-history', 'recovered', 'append', 'regular', 'group', 'file', 'failed']);
   assert.deepEqual(order.filter(step => step.startsWith('write:')), ['write:dm-history', 'write:group-history', 'write:recovered', 'write:append', 'write:regular', 'write:group', 'write:file', 'write:failed', 'write:file']);
-  assert.deepEqual(order.filter(step => !step.startsWith('write:')), ['download:group-history', 'upload', 'download:file', 'upload', 'download:failed']);
+  assert.deepEqual(order.filter(step => step.startsWith('download:')).sort(), ['download:failed', 'download:file', 'download:group-history']);
+  assert.equal(order.filter(step => step === 'upload').length, 2);
   assert.equal(rows.get('dm-history').source, 'history');
   assert.equal(rows.get('group-history').source, 'history');
   assert.equal(rows.get('group-history').media_status, 'stored');
