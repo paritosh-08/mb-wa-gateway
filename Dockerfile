@@ -24,3 +24,7 @@ COPY docker/local-api.ts ./docker/local-api.ts
 CMD ["bun", "docker/local-api.ts"]
 
 FROM app AS recorder
+
+# Deployment entrypoint: same gateway routes, no browser UI.
+FROM app AS gateway-api
+ENV GATEWAY_MODE=api BIND_HOST=0.0.0.0 WA_AUTH_DIR=/data/wa-auth

@@ -45,6 +45,10 @@ Before you link for hosted storage, confirm you're authorized to store the numbe
 
 `wa_dm_names.display_name` holds one optional name for a DM with stored messages. It uses names already supplied by WhatsApp, preferring chat or saved names, then a profile name, then an incoming message's push name. It does not fetch a contact directory, infer a name from outgoing messages, or rewrite message rows. If WhatsApp does not supply a label, no label is stored. Both tables already exist in the gateway schema; no new migration is required.
 
+## API-only mode
+
+The local test page calls the same [gateway API](docs/gateway-api.md) as a future PromptQL HTTP integration. Use the Docker target `gateway-api` for API-only mode; it exposes no browser page. Both modes link with a phone pairing code. Nothing about `just up` or `just up-hosted` switches those local commands to API-only mode.
+
 ## Tests
 
 Install Bun 1.5.0 (the version pinned in `package.json` and Docker), then run `just setup` and `just check`. The latter runs the strict TypeScript check and synthetic tests without Supabase credentials or a WhatsApp link. Use `just typecheck` or `just test` to run either check separately. The test command also builds the typed browser script into the HTML asset.

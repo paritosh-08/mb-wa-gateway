@@ -3,7 +3,7 @@ import type { MessageRef, Source } from './messages.ts';
 import type { CaptureRow, DownloadMedia, MediaFailureReason } from './media.ts';
 import { messageBatch, connectionUpdate, entries } from './whatsapp-events.ts';
 import type { MessageBatch, SocketEvent } from './whatsapp-events.ts';
-import { linkFields, linkInput, olderInput, ControlError } from './control.ts';
+import { linkConsent, linkInput, olderInput, ControlError } from './control.ts';
 import type { Link, connection } from './control.ts';
 import type { z } from 'zod';
 import type { Logger } from './boundary.ts';
@@ -30,14 +30,15 @@ type SessionSync = { groups: ReturnType<typeof makeGroupSync>; dms: ReturnType<t
 type Channel = { generation: number; controller: AbortController; active: Active };
 type Relay = (input: { event: MessageBatch; stored: true; storedRows: CaptureRow[]; active: Active }) => Promise<unknown>;
 
+const PAIRING_DISPLAY_MS = 60_000;
 type Status = {
-  connection: z.infer<typeof connection>; qr: string | null; code: string | null; historyBatches: number;
+  connection: z.infer<typeof connection>; pairingCode: { value: string; issuedAt: number } | null; historyBatches: number;
   writeFailures: number; groupSyncFailures: number; dmSyncFailures: number; mediaFailures: number;
   mediaSkipped: number; mediaFailureReasons: Partial<Record<MediaFailureReason, number>>;
   lastError: string | null; relayFailures?: number;
 };
 const newStatus = (connection: Status['connection']): Status => ({
-  connection, qr: null, code: null, historyBatches: 0, writeFailures: 0, groupSyncFailures: 0,
+  connection, pairingCode: null, historyBatches: 0, writeFailures: 0, groupSyncFailures: 0,
   dmSyncFailures: 0, mediaFailures: 0, mediaSkipped: 0, mediaFailureReasons: {}, lastError: null,
 });
 
@@ -129,7 +130,7 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
     session.socket = socket;
     if (mode === 'resume' && !socket.registered()) {
       await socket.close();
-      throw new ControlError('no_saved_link', 'No saved link. Choose QR or pairing code.');
+      throw new ControlError('no_saved_link', 'No saved link. Start pairing with a phone number.');
     }
     if (mode !== 'resume' && mode !== 'restart' && socket.registered()) {
       await socket.close();
@@ -172,12 +173,12 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
       const update = parsed.data;
       if (update.connection === 'open') {
         state.connection = 'connected';
-        state.qr = state.code = null;
+        state.pairingCode = null;
         state.lastError = null;
         groups.initial();
       } else if (update.connection === 'close') {
         controller.abort();
-        state.qr = state.code = null;
+        state.pairingCode = null;
         if (socket.isRestart(raw) && session.restarts++ === 0) {
           state.connection = 'connecting';
           session.starting = closeSocket(socket).then(() => {
@@ -197,22 +198,19 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
           state.lastError = 'Connection closed. Reconnect the saved link, or pair again if it was removed.';
         }
       }
-      if (update.connection === 'close' || update.connection === 'open' || !update.qr) return;
-      if (mode === 'qr') {
-        state.connection = 'pairing';
-        state.qr = update.qr;
-      } else if (link.mode === 'code' && !codeRequested) {
-        codeRequested = true;
-        state.connection = 'pairing';
-        socket.requestCode(link.phone).then(code => {
-          if (current === session && state.connection === 'pairing') state.code = code;
-        }).catch(() => {
-          if (current === session) state.lastError = 'No pairing code returned. Unlink or stop this attempt, then try QR.';
-        });
-      }
+      // Baileys signals a fresh pairing challenge in this field. Only use it
+      // to time the code request; never store or expose the QR payload.
+      if (update.connection === 'close' || update.connection === 'open' || !update.qr || link.mode !== 'code' || codeRequested) return;
+      codeRequested = true;
+      state.connection = 'pairing';
+      socket.requestCode(link.phone).then(code => {
+        if (active() && state.connection === 'pairing') state.pairingCode = { value: code, issuedAt: now() };
+      }).catch(() => {
+        if (active()) state.lastError = 'No pairing code returned. Stop this attempt and try pairing again.';
+      });
     });
     // Do not connect until listeners are attached, and never on server startup.
-    // Baileys resolves connect() only after login. Return immediately so the browser can show the QR.
+    // Baileys resolves connect() only after login. Return immediately so callers can poll for the code.
     Promise.resolve().then(() => current === session ? socket.connect() : undefined).catch(() => {
       // A connection.update close handles the normal failure and pairing restart.
       if (current !== session || session.socket !== socket || session.restarts > 0 && mode !== 'restart') return;
@@ -220,7 +218,7 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
       current = undefined;
       cleanup = closeSocket(socket).catch(() => log('Could not close WhatsApp session cleanly.'));
       state.connection = 'error';
-      state.qr = state.code = null;
+      state.pairingCode = null;
       state.lastError = 'Could not connect. Reconnect the saved link or stop and pair again.';
     });
   }
@@ -232,12 +230,16 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
   }
 
   return {
-    status: () => ({ ...state, mediaFailureReasons: { ...state.mediaFailureReasons }, hosted }),
+    status() {
+      const { pairingCode, ...status } = state;
+      const code = pairingCode && now() - pairingCode.issuedAt < PAIRING_DISPLAY_MS ? pairingCode.value : null;
+      return { ...status, code, mediaFailureReasons: { ...state.mediaFailureReasons }, hosted };
+    },
     async link(input: unknown) {
-      const fields = linkFields.safeParse(input);
+      const fields = linkConsent.safeParse(input);
       const confirmed = fields.success && (hosted ? fields.data.cloudCapture === true : fields.data.testOnly === true);
       if (!confirmed) throw new ControlError('link_confirmation', hosted ? 'Confirm this capture of new and available past DMs and group messages to your Supabase project is authorized and choose a method.' : 'Confirm this is a spare test number and choose a linking method.');
-      const link = linkInput.safeParse(fields.data);
+      const link = linkInput.safeParse(input);
       if (!link.success) throw new ControlError('phone', 'Enter an international phone number with country code and digits only.');
       if (current || transition) throw new ControlError('link_active', 'A link or link attempt is already active.');
       const session: Session = { restarts: 0 };
@@ -264,7 +266,7 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
       current = undefined;
       previous?.mediaController?.abort();
       state.connection = 'idle';
-      state.qr = state.code = null;
+      state.pairingCode = null;
       state.lastError = null;
       try {
         await cleanup;
