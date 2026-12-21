@@ -18,9 +18,14 @@ type Session = {
 };
 type Slot = { floor?: string; tail: Promise<void> };
 
-export function makeRelayFeed({ bindings, reader, render, claim, log, state }: {
-  bindings: () => unknown; reader: VisiblePostReader; state: Omit<RelayState, 'close'>;
+type Transports = {
+  signal?: AbortSignal;
+  reader: Pick<VisiblePostReader, 'isPrivate' | 'watermark' | 'inputMessageId' | 'page'>;
   render: (id: string, text: string, postedAt: number, signal: AbortSignal) => Promise<OutboundPost>;
+};
+export function makeRelayFeed({ bindings, transports, claim, log, state }: {
+  bindings: () => unknown; state: Omit<RelayState, 'close'>;
+  transports: (route: RelayRoute) => Transports | undefined;
   claim: (key: string) => Promise<boolean>; log: (safe: string) => void;
 }) {
   return function open(session: Session) {
@@ -41,22 +46,28 @@ export function makeRelayFeed({ bindings, reader, render, claim, log, state }: {
       slot.tail = next.then(() => {}, () => {});
       return next;
     }
-    async function prepare(route: RelayRoute, slot: Slot) {
+    const taskSignal = (selected: Transports) => selected.signal ? AbortSignal.any([session.signal, selected.signal]) : session.signal;
+    async function prepare(route: RelayRoute, slot: Slot, reader: Transports['reader'], signal: AbortSignal) {
+      if (signal.aborted) return false;
       if (slot.floor !== undefined) return true;
-      const watermark = cursorSchema.safeParse(await reader.watermark(route.botId, session.signal)).data;
-      if (watermark === undefined || !active(route)) return false;
+      const watermark = cursorSchema.safeParse(await reader.watermark(route.botId, signal)).data;
+      if (watermark === undefined || signal.aborted || !active(route)) return false;
       state.putFloor(scopeKey(route), watermark);
       slot.floor = watermark;
       return true;
     }
     async function scan(route: RelayRoute) {
       await ordered(route, async slot => {
-        // New grants start at the present; the same grant resumes its saved cursor.
-        if (slot.floor === undefined) { await prepare(route, slot); return; }
-        for (let i = 0; i < 4 && active(route); i++) {
+        const selected = transports(route);
+        if (!selected) return;
+        const { reader, render } = selected;
+        const signal = taskSignal(selected);
+        // New registrations start at the present; reconnects and PAT rotations retain their cursor.
+        if (slot.floor === undefined) { await prepare(route, slot, reader, signal); return; }
+        for (let i = 0; i < 4 && !signal.aborted && active(route); i++) {
           const start: string = slot.floor;
-          const fetched: z.infer<typeof page> | undefined = page.safeParse(await reader.page(route.botId, start, session.signal)).data;
-          if (!fetched || BigInt(fetched.floor) < BigInt(start)) return;
+          const fetched: z.infer<typeof page> | undefined = page.safeParse(await reader.page(route.botId, start, signal)).data;
+          if (!fetched || signal.aborted || BigInt(fetched.floor) < BigInt(start)) return;
           let latest = BigInt(start);
           if (!fetched.posts.every(post => {
             const id = BigInt(post.eventId);
@@ -65,26 +76,34 @@ export function makeRelayFeed({ bindings, reader, render, claim, log, state }: {
             return true;
           })) return;
           for (const post of fetched.posts) {
-            if (!active(route)) return;
+            if (signal.aborted || !active(route)) return;
             if (post.postedAt <= route.enabledAt) continue;
             const sendKey = createHash('sha256').update(JSON.stringify(['dm-mcp-out-v1', route.account, route.peer, route.botId, post.eventId])).digest('hex');
             let content: OutboundPost;
             let quote: RelayQuote | undefined;
             try {
-              if (!await reader.isPrivate(route.botId, session.signal) || !active(route)) return;
-              content = await render(route.botId, post.text, post.postedAt, session.signal);
-              if (!active(route)) return;
+              if (!await reader.isPrivate(route.botId, signal) || signal.aborted || !active(route)) return;
+              content = await render(route.botId, post.text, post.postedAt, signal);
+              if (signal.aborted || !active(route)) return;
               if (!content.text && !content.files.length) continue;
-              if (!await reader.isPrivate(route.botId, session.signal) || !active(route)) return;
+              if (!await reader.isPrivate(route.botId, signal) || signal.aborted || !active(route)) return;
               quote = post.quoteId ? state.quote(scopeKey(route), post.quoteId) : undefined;
               if (!await claim(sendKey) || !active(route)) continue;
+              // If the PAT changed during the local claim, verify the same bot under
+              // the new lease. A rotation does not replace the registration.
+              if (signal.aborted) {
+                const replacement = transports(route);
+                if (!replacement) return;
+                const currentSignal = taskSignal(replacement);
+                if (!await replacement.reader.isPrivate(route.botId, currentSignal) || currentSignal.aborted || !active(route)) return;
+              }
             } catch { log('DM relay could not prepare a post.'); return; }
             try {
               const result = await session.send(route.peer, content, quote, () => active(route));
               if (!sent.safeParse(result).success) log('DM relay send outcome unknown.');
             } catch { log('DM relay send outcome unknown.'); }
           }
-          if (!active(route)) return;
+          if (signal.aborted || !active(route)) return;
           state.putFloor(scopeKey(route), fetched.floor);
           slot.floor = fetched.floor;
           if (!fetched.more) return;
@@ -117,11 +136,18 @@ export function makeRelayFeed({ bindings, reader, render, claim, log, state }: {
       tick,
       // Serialize watermark/ask/quote registration against the read for this route.
       submit: (route: RelayRoute, quote: RelayQuote, ask: () => Promise<string | undefined>) => ordered(route, async slot => {
-        if (!await prepare(route, slot) || !await reader.isPrivate(route.botId, session.signal) || !active(route)) return false;
+        const selected = transports(route);
+        if (!selected) return false;
+        const { reader } = selected;
+        const signal = taskSignal(selected);
+        if (!await prepare(route, slot, reader, signal) || !await reader.isPrivate(route.botId, signal) || signal.aborted || !active(route)) return false;
         const event = await ask();
         if (!event || !active(route)) return false;
-        const message = botId.safeParse(await reader.inputMessageId(route.botId, event, session.signal)).data;
-        if (message && active(route)) state.putQuote(scopeKey(route), message, quote);
+        const next = transports(route);
+        if (!next) return false;
+        const quoteSignal = taskSignal(next);
+        const message = botId.safeParse(await next.reader.inputMessageId(route.botId, event, quoteSignal)).data;
+        if (message && !quoteSignal.aborted && active(route)) state.putQuote(scopeKey(route), message, quote);
         return true;
       }),
     };

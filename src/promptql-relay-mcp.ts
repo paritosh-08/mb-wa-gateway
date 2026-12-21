@@ -45,6 +45,7 @@ export function makePromptqlMcpCall(config: unknown, fetchFn: FetchLike = global
   const url = parsed.data.endpoint;
   const authorization = `pat ${parsed.data.token}`;
   return async (name: string, args: Record<string, unknown>, signal: AbortSignal, authorized: () => boolean = () => true) => {
+    if (signal.aborted) return { called: false };
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeLimitMs)]);
     const transport = new StreamableHTTPClientTransport(url, {
       requestInit: { headers: { authorization }, redirect: 'error' },

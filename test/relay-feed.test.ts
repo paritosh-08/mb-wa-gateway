@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { makeDmRelay } from '../src/dm-relay.ts';
@@ -8,7 +8,7 @@ import { makeRelayFeed } from '../src/relay-feed.ts';
 import { openRelayState } from '../src/relay-state.ts';
 import { fileClaims } from '../src/relay.ts';
 import { makeRelayArtifacts } from '../src/relay-artifacts.ts';
-import { configuredRelay, readRelayBindings } from '../src/relay-runtime.ts';
+import { configuredRelay } from '../src/relay-runtime.ts';
 import type { VisiblePost } from '../src/relay-visible-posts.ts';
 import type { OutboundPost } from '../src/relay-artifacts.ts';
 
@@ -64,7 +64,7 @@ test('two DMs mirror separate posts, exact quote targets, and only cited pinned 
         return { posts, floor: posts.at(-1)?.eventId ?? floor, more: false };
       },
     };
-    const open = () => makeRelayFeed({ bindings, reader, render, claim, state, log: item => logs.push(item) })({ account, signal: controller.signal, current: () => true,
+    const open = () => makeRelayFeed({ bindings, transports: () => ({ reader, render }), claim, state, log: item => logs.push(item) })({ account, signal: controller.signal, current: () => true,
       async send(peer, content, quote, authorized) {
         expect(authorized()).toBe(true);
         wires.push({ peer, text: content.text, files: content.files.map(file => file.bytes.toString()), quote });
@@ -111,9 +111,11 @@ test('rebind or disconnect during a slow outbound operation prevents send; ambig
       const started = Promise.withResolvers<void>(), proceed = Promise.withResolvers<OutboundPost>();
       const notices: string[] = [];
       const feed = makeRelayFeed({ bindings: () => routes, state, claim: fileClaims(dir), log: line => notices.push(line),
-        reader: { async isPrivate() { return true; }, async inputMessageId() { return undefined; }, async watermark() { return '4'; },
-          async page(_, floor) { return { posts: floor === '4' ? [post('5', 'one post')] : [], floor: '5', more: false }; } },
-        render: async () => { started.resolve(); return proceed.promise; },
+        transports: () => ({
+          reader: { async isPrivate() { return true; }, async inputMessageId() { return undefined; }, async watermark() { return '4'; },
+            async page(_, floor) { return { posts: floor === '4' ? [post('5', 'one post')] : [], floor: '5', more: false }; } },
+          render: async () => { started.resolve(); return proceed.promise; },
+        }),
       })({ account, signal: controller.signal, current: () => true, async send() { sends++; throw new Error('uncertain'); } });
       await feed.tick();
       const scan = feed.tick();
@@ -129,25 +131,60 @@ test('rebind or disconnect during a slow outbound operation prevents send; ambig
   }
 });
 
-test('normal runtime defaults off, rejects shared credentials, and trusts only a protected consent file', () => {
+test('rotating a PAT aborts an old read but keeps its cursor, queued post and quote anchor', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mcp-relay-rotation-'));
+  const state = openRelayState(dir);
+  const socket = new AbortController();
+  let lease = new AbortController();
+  const reading = Promise.withResolvers<void>(), unpause = Promise.withResolvers<void>();
+  const floors: string[] = [], delivered: string[][] = [];
+  const reader = {
+    async isPrivate() { return true; }, async inputMessageId() { return alphaInput; },
+    async watermark() { return '4'; },
+    async page(_id: string, floor: string, signal: AbortSignal) {
+      floors.push(floor);
+      if (floors.length === 1) {
+        reading.resolve();
+        await unpause.promise;
+        expect(signal.aborted).toBe(true);
+      }
+      return { posts: floor === '4' ? [post('5', 'quoted progress', { quoteId: alphaInput })] : [], floor: '5', more: false };
+    },
+  };
+  try {
+    const feed = makeRelayFeed({ bindings: () => [alpha], state, claim: fileClaims(dir), log: () => {},
+      transports: () => ({ reader, signal: lease.signal, render: async (_, text) => ({ text, files: [] }) }),
+    })({ account, signal: socket.signal, current: () => true, async send(peer, content, quote) {
+      delivered.push([peer, content.text, quote?.key.id ?? 'no quote']);
+      return { kind: 'sent' };
+    } });
+    await feed.submit(alpha, { key: { id: 'original', remoteJid: alpha.peer, fromMe: false }, message: { conversation: 'incoming' } }, async () => '5');
+    const oldWork = feed.tick();
+    await reading.promise;
+    lease.abort();
+    lease = new AbortController();
+    unpause.resolve();
+    await oldWork;
+    expect(delivered).toEqual([]);
+    await feed.tick();
+    expect(floors).toEqual(['4', '4']);
+    expect(delivered).toEqual([[alpha.peer, 'quoted progress', 'original']]);
+  } finally { socket.abort(); lease.abort(); state.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('normal runtime defaults off and a configured gateway starts with no enabled DMs', () => {
   expect(configuredRelay({}, () => {})).toBeUndefined();
-  expect(() => configuredRelay({ RELAY_ENABLED: 'true' }, () => {})).toThrow('RELAY_ENABLED');
+  expect(() => configuredRelay({ RELAY_PROJECT_ID: alpha.botId }, () => {})).toThrow('Incomplete');
   const dir = mkdtempSync(join(tmpdir(), 'mcp-relay-settings-'));
   try {
-    const path = join(dir, 'bindings.json');
-    const link = join(dir, 'link.json');
     const wa = join(dir, 'wa');
     mkdirSync(wa);
-    const env = { RELAY_ENABLED: '1', RELAY_BINDINGS_FILE: path, RELAY_CLAIMS_DIR: join(wa, 'claims'), WA_AUTH_DIR: wa, RELAY_GRAPHQL_URL: 'https://fixture.invalid/v1/graphql',
-      RELAY_MCP_URL: 'https://fixture.invalid/mcp?project-name=fixture', RELAY_MCP_PAT: 'test-token', RELAY_PROJECT_ID: alpha.botId };
-    expect(() => configuredRelay({ ...env, API_ACCESS_TOKEN: env.RELAY_MCP_PAT }, () => {})).toThrow('reused relay PAT');
+    const env = { RELAY_CLAIMS_DIR: join(wa, 'claims'), WA_AUTH_DIR: wa, RELAY_GRAPHQL_URL: 'https://fixture.invalid/v1/graphql',
+      RELAY_MCP_URL: 'https://fixture.invalid/mcp?project-name=fixture', RELAY_DATA_ENCRYPTION_KEY: 'a'.repeat(64), RELAY_PROJECT_ID: alpha.botId };
+    expect(() => configuredRelay({ ...env, API_ACCESS_TOKEN: env.RELAY_DATA_ENCRYPTION_KEY }, () => {})).toThrow('own key');
     expect(() => configuredRelay(env, () => {})).toThrow('separate private directory');
-    expect(readRelayBindings(path)).toEqual([]);
-    writeFileSync(path, JSON.stringify([alpha]), { mode: 0o600 });
-    expect(readRelayBindings(path)).toEqual([alpha]);
-    symlinkSync(path, link);
-    expect(readRelayBindings(link)).toEqual([]);
-    writeFileSync(path, JSON.stringify([alpha, { ...beta, botId: alpha.botId }]));
-    expect(readRelayBindings(path)).toEqual([]);
+    const relay = configuredRelay({ ...env, RELAY_CLAIMS_DIR: join(dir, 'relay') }, () => {});
+    expect(relay?.registrations.list()).toEqual([]);
+    relay?.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -1,67 +1,68 @@
-import { constants, closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
-import { makeDmRelay, relayBindings } from './dm-relay.ts';
+import { makeDmRelay } from './dm-relay.ts';
 import { fileClaims } from './relay.ts';
 import { makeRelayFeed } from './relay-feed.ts';
 import { makeVisiblePostReader } from './relay-visible-posts.ts';
 import { makePromptqlMcpAsk, makePromptqlMcpCall } from './promptql-relay-mcp.ts';
 import { makeRelayArtifacts } from './relay-artifacts.ts';
 import { openRelayState } from './relay-state.ts';
+import { makeRelayRegistration, relayEncryptionKey } from './relay-registration.ts';
 import type { Logger } from './boundary.ts';
 
-const absolute = z.string().min(1).refine(isAbsolute);
 const config = z.object({
-  RELAY_BINDINGS_FILE: absolute, RELAY_CLAIMS_DIR: absolute,
-  RELAY_MCP_URL: z.string().min(1), RELAY_GRAPHQL_URL: z.string().min(1),
-  RELAY_PROJECT_ID: z.uuid(), RELAY_MCP_PAT: z.string().min(1),
+  RELAY_CLAIMS_DIR: z.string().min(1).refine(isAbsolute), RELAY_DATA_ENCRYPTION_KEY: relayEncryptionKey,
+  RELAY_MCP_URL: z.string().min(1), RELAY_GRAPHQL_URL: z.string().min(1), RELAY_PROJECT_ID: z.uuid(),
 });
-const limit = 64 * 1024;
-export function readRelayBindings(path: string) {
-  let fd: number | undefined;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const st = fstatSync(fd);
-    if (!st.isFile() || st.size > limit || (st.mode & 0o022) || (process.getuid && ![0, process.getuid()].includes(st.uid))) return [];
-    const bytes = Buffer.alloc(st.size + 1);
-    let used = 0;
-    while (used < bytes.length) {
-      const n = readSync(fd, bytes, used, bytes.length - used, null);
-      if (!n) break;
-      used += n;
-    }
-    if (used !== st.size) return [];
-    const result = relayBindings.safeParse(JSON.parse(bytes.subarray(0, used).toString('utf8')));
-    return result.success ? result.data : [];
-  } catch { return []; }
-  finally { if (fd !== undefined) closeSync(fd); }
-}
 
-export function configuredRelay(env: NodeJS.ProcessEnv, log: Logger) {
-  const flag = z.enum(['0', '1']).default('0').safeParse(env.RELAY_ENABLED);
-  if (!flag.success) throw new Error('RELAY_ENABLED must be 0 or 1');
-  if (flag.data === '0') return undefined;
+export function configuredRelay(env: NodeJS.ProcessEnv, log: Logger, network: {
+  graphFetch?: Parameters<typeof makeVisiblePostReader>[1]; mcpFetch?: Parameters<typeof makePromptqlMcpCall>[1];
+} = {}) {
+  if (!Object.keys(config.shape).some(key => Boolean(env[key]))) return undefined;
   const parsed = config.safeParse(env);
-  if (!parsed.success || parsed.data.RELAY_MCP_PAT === env.API_ACCESS_TOKEN || parsed.data.RELAY_MCP_PAT === env.SUPABASE_SECRET_KEY) {
-    throw new Error('Invalid relay configuration or reused relay PAT');
-  }
+  if (!parsed.success) throw new Error('Incomplete or invalid relay configuration');
   const settings = parsed.data;
+  if (env.RELAY_DATA_ENCRYPTION_KEY === env.API_ACCESS_TOKEN || env.RELAY_DATA_ENCRYPTION_KEY === env.SUPABASE_SECRET_KEY) {
+    throw new Error('Relay encryption requires its own key');
+  }
   const authDir = resolve(env.WA_AUTH_DIR ?? '.wa-auth');
   const claimsDir = resolve(settings.RELAY_CLAIMS_DIR);
   const within = (base: string, path: string) => {
     const rel = relative(base, path);
     return rel === '' || (!rel.startsWith('../') && rel !== '..' && !isAbsolute(rel));
   };
-  if (within(authDir, claimsDir) || within(claimsDir, authDir)) throw new Error('Relay claims require a separate private directory');
+  if (within(authDir, claimsDir) || within(claimsDir, authDir)) throw new Error('Relay state requires a separate private directory');
   const endpoint = settings.RELAY_MCP_URL;
-  const token = settings.RELAY_MCP_PAT;
-  const bindings = () => readRelayBindings(settings.RELAY_BINDINGS_FILE);
-  const claim = fileClaims(settings.RELAY_CLAIMS_DIR);
-  const ask = makePromptqlMcpAsk({ endpoint, token });
-  const feed = makeRelayFeed({ bindings, claim, log, state: openRelayState(settings.RELAY_CLAIMS_DIR),
-    reader: makeVisiblePostReader({ endpoint: settings.RELAY_GRAPHQL_URL, projectId: settings.RELAY_PROJECT_ID, token }),
-    render: makeRelayArtifacts(makePromptqlMcpCall({ endpoint, token })),
+  const makeReader = (token: string) => makeVisiblePostReader({ endpoint: settings.RELAY_GRAPHQL_URL, projectId: settings.RELAY_PROJECT_ID, token }, network.graphFetch);
+  // Validate both trusted endpoints at startup, even before the first registration.
+  makeReader('configuration-check');
+  makePromptqlMcpAsk({ endpoint, token: 'configuration-check' });
+  const registry = makeRelayRegistration(claimsDir, settings.RELAY_DATA_ENCRYPTION_KEY, {
+    async validate(registration, signal) {
+      if (registration.mcpToken === env.API_ACCESS_TOKEN || registration.mcpToken === env.SUPABASE_SECRET_KEY) return false;
+      const reader = makeReader(registration.mcpToken);
+      return await reader.verifiesServiceAccount(registration.serviceAccountId, signal) && await reader.isPrivate(registration.botId, signal);
+    },
   });
-  return { feed, ingress: makeDmRelay({ readBindings: bindings, claim, ask: (route, text, signal, authorized) => ask({ botId: route.botId, text }, signal, authorized) }) };
+  const claim = fileClaims(claimsDir);
+  const state = openRelayState(claimsDir);
+  const feed = makeRelayFeed({ bindings: registry.routes, claim, log, state,
+    transports(route) {
+      const credential = registry.credential(route);
+      if (!credential) return undefined;
+      const { token, signal } = credential;
+      return { signal, reader: makeReader(token), render: makeRelayArtifacts(makePromptqlMcpCall({ endpoint, token }, network.mcpFetch)) };
+    },
+  });
+  const ingress = makeDmRelay({ readBindings: registry.routes, claim,
+    async ask(route, text, signal, authorized) {
+      const credential = registry.credential(route);
+      if (!credential) return { kind: 'rejected' };
+      const deadline = AbortSignal.any([signal, credential.signal]);
+      return makePromptqlMcpAsk({ endpoint, token: credential.token }, network.mcpFetch)({ botId: route.botId, text }, deadline,
+        () => !deadline.aborted && authorized());
+    },
+  });
+  return { feed, ingress, registrations: registry, close() { registry.close(); state.close(); } };
 }
 export type ConfiguredRelay = NonNullable<ReturnType<typeof configuredRelay>>;

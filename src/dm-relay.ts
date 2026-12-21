@@ -7,7 +7,9 @@ const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 export const botId = z.uuid().transform(value => value.toLowerCase());
 export const eventId = z.string().regex(/^[0-9]{1,40}$/).refine(value => /[1-9]/.test(value));
 export const relayText = z.string().max(4_000).refine(value => Boolean(value.trim()));
-const surface = z.object({ account: dm, peer: dm });
+export const relayAddress = dm;
+const surface = z.object({ account: relayAddress, peer: relayAddress });
+export const relayTarget = surface.strict().refine(({ account, peer }) => account !== peer);
 const binding = surface.extend({ botId, revision: id, enabledAt: z.number().int().nonnegative() }).strict();
 // A private bot is reserved for one originating DM. Fail closed on ambiguous configuration.
 export const relayBindings = z.array(binding).max(256).refine(entries =>

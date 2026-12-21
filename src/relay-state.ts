@@ -9,7 +9,7 @@ const floorValue = z.union([eventId, z.literal('0')]);
 const savedFloor = z.object({ floor: floorValue });
 const storedQuote = z.object({ value: z.string().max(64_000) });
 export type RelayState = ReturnType<typeof openRelayState>;
-export function openRelayState(dir: string) {
+export function openPrivateRelayDatabase(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stat = lstatSync(dir);
   if (!stat.isDirectory() || (stat.mode & 0o077) || (process.getuid && stat.uid !== process.getuid())) throw new Error('Relay state directory must be private');
@@ -17,8 +17,13 @@ export function openRelayState(dir: string) {
   const fd = openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
   closeSync(fd);
   const db = new Database(path, { create: false, strict: true });
-  db.exec(`PRAGMA secure_delete=ON; PRAGMA synchronous=FULL;
-    CREATE TABLE IF NOT EXISTS relay_floors (scope TEXT PRIMARY KEY, floor TEXT NOT NULL);
+  db.exec('PRAGMA secure_delete=ON; PRAGMA synchronous=FULL;');
+  return db;
+}
+
+export function openRelayState(dir: string) {
+  const db = openPrivateRelayDatabase(dir);
+  db.exec(`CREATE TABLE IF NOT EXISTS relay_floors (scope TEXT PRIMARY KEY, floor TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS relay_quotes (scope TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(scope,id));`);
   const get = db.query('SELECT floor FROM relay_floors WHERE scope=?1');
   const put = db.query('INSERT INTO relay_floors(scope,floor) VALUES(?1,?2) ON CONFLICT(scope) DO UPDATE SET floor=excluded.floor');

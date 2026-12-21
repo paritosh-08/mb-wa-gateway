@@ -4,6 +4,9 @@ import { linkInput, gatewayStatus, olderInput, pairingView, ControlError } from 
 import type { ControlFailure } from './control.ts';
 import type { Logger } from './boundary.ts';
 import type { Recorder } from './recorder.ts';
+import { relayTarget } from './dm-relay.ts';
+import { relayRegistration, relayRegistrationView, relayRotation } from './relay-registration.ts';
+import type { RelayRegistrationControl } from './relay-registration.ts';
 
 const bearerToken = z.string().min(32).max(256).regex(/^[A-Za-z0-9_-]+$/);
 const emptyBody = z.strictObject({});
@@ -52,7 +55,7 @@ async function readInput<T>(req: Request, schema: z.ZodType<T>): Promise<{ data:
   }
 }
 
-export function gatewayHandler({ recorder, token, adminPage, log = () => {} }: { recorder: Control; token: unknown; adminPage?: AdminPage; log?: Logger }) {
+export function gatewayHandler({ recorder, token, adminPage, log = () => {}, relay }: { recorder: Control; token: unknown; adminPage?: AdminPage; log?: Logger; relay?: RelayRegistrationControl }) {
   const credential = bearerToken.safeParse(token);
   if (!credential.success) throw new Error('Set API_ACCESS_TOKEN to a private random token (32-256 letters, digits, underscores or hyphens).');
   const expected = digest(`Bearer ${credential.data}`);
@@ -75,6 +78,35 @@ export function gatewayHandler({ recorder, token, adminPage, log = () => {} }: {
       return failure(401, 'unauthorized', 'Authentication required.', { 'WWW-Authenticate': 'Bearer' });
     }
     try {
+      const relayPath = `${prefix}/relay/dms`;
+      if (relay && [relayPath, `${relayPath}/enable`, `${relayPath}/disable`, `${relayPath}/credential/rotate`].includes(path)) {
+        if (req.method === 'GET' && path === relayPath) return json({ dms: z.array(relayRegistrationView).parse(relay.list()) });
+        if (req.method !== 'POST' || path === relayPath) return notFound();
+        if (adminPage && req.headers.get('origin') !== `http://${host}`) return failure(403, 'origin_mismatch', 'Origin does not match.');
+        if (path.endsWith('/disable')) {
+          const input = await readInput(req, relayTarget);
+          if ('response' in input) return input.response;
+          return json({ disabled: relay.disable(input.data) });
+        }
+        let result: Awaited<ReturnType<typeof relay.enable>>;
+        if (path === `${relayPath}/enable`) {
+          const input = await readInput(req, relayRegistration);
+          if ('response' in input) return input.response;
+          result = await relay.enable(input.data);
+        } else {
+          const input = await readInput(req, relayRotation);
+          if ('response' in input) return input.response;
+          result = await relay.rotate(input.data);
+        }
+        switch (result.kind) {
+          case 'enabled': return json({ dm: relayRegistrationView.parse(result.registration) });
+          case 'credential_rejected': return failure(422, result.kind, 'Could not verify this MCP service account and private bot.');
+          case 'conflict': return failure(409, result.kind, 'Registration already exists, reuses a bot or service account, or exceeds the limit.');
+          case 'not_found': return failure(404, result.kind, 'This DM does not have an active relay registration.');
+          case 'busy': return failure(409, result.kind, 'Relay registration is busy. Try again.');
+          case 'superseded': return failure(409, result.kind, 'Relay registration was interrupted by disable.');
+        }
+      }
       if (req.method === 'GET') {
         if (path === `${prefix}/status`) {
           return json(gatewayStatus.parse(recorder.status()));

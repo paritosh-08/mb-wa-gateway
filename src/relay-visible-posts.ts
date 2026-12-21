@@ -17,6 +17,12 @@ const version = z.object({ threads_v2_by_pk: metadata });
 const jsonResponse = z.object({ data: z.unknown(), errors: z.undefined() });
 const endpoint = z.url({ protocol: /^https$/ }).transform(url => new URL(url)).refine(url => !url.username && !url.password && !url.search && !url.hash);
 const configuration = z.object({ endpoint, token: z.string().regex(/^[\x21-\x7e]{1,4096}$/), projectId: botId }).strict();
+const serviceIdentity = 'query RelayIdentity($prefix: String!) { user_tokens(where: {token_prefix: {_eq: $prefix}}, limit: 2) { user_id scope user { is_bot is_active } } }';
+const serviceToken = z.object({ user_id: botId, scope: z.tuple([z.object({ type: z.literal('mcp') })]),
+  user: z.object({ is_bot: z.literal(true), is_active: z.literal(true) }) });
+// user_tokens is isolated to the requesting principal under the user role.
+// A prefix lookup narrows the already-authenticated token's metadata; no PAT is returned.
+const serviceTokens = z.object({ user_tokens: z.tuple([serviceToken]) });
 const eventFields = 'thread_id thread_event_id event_data created_at';
 const boundary = 'query RelayBoundary($id: uuid!) { threads_v2_by_pk(thread_id: $id) { thread_id room_id visibility agent_version deleted_at } }';
 const newest = 'query RelayNewest($id: uuid!) { thread_events(where: {thread_id: {_eq: $id}}, order_by: {thread_event_id: desc}, limit: 1) { thread_id thread_event_id } }';
@@ -33,9 +39,10 @@ export function makeVisiblePostReader(config: unknown, fetchFn: (url: URL, init:
   if (!parsed.success) throw new Error('Invalid PromptQL relay read configuration');
   const { endpoint: url, token, projectId } = parsed.data;
   async function read(query: string, variables: Record<string, unknown>, signal: AbortSignal) {
+    if (signal.aborted) return undefined;
     try {
       const response = await fetchFn(url, { method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
-        headers: { authorization: `pat ${token}`, 'x-ddn-project-id': projectId, 'content-type': 'application/json' },
+        headers: { authorization: `pat ${token}`, 'x-ddn-project-id': projectId, 'x-hasura-role': 'user', 'content-type': 'application/json' },
         body: JSON.stringify({ query, variables }),
       });
       if (!response.ok) return undefined;
@@ -52,6 +59,10 @@ export function makeVisiblePostReader(config: unknown, fetchFn: (url: URL, init:
     return events?.every(row => row.thread_id === id) ? events : undefined;
   }
   return {
+    async verifiesServiceAccount(id: string, signal: AbortSignal) {
+      const data = serviceTokens.safeParse(await read(serviceIdentity, { prefix: token.slice(0, 11) }, signal)).data;
+      return data?.user_tokens[0].user_id === id;
+    },
     isPrivate: async (id: string, signal: AbortSignal) => Boolean(await bot(id, signal)),
     async watermark(id: string, signal: AbortSignal) {
       if (!await bot(id, signal)) return undefined;

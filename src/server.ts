@@ -18,7 +18,7 @@ if (import.meta.main) {
   const adminPage = serveAdminUi ? {
     advertisedPort, html: await readFile(new URL('../dist/admin.html', import.meta.url)),
   } : undefined;
-  const handler = gatewayHandler({ recorder, log, token: process.env.API_ACCESS_TOKEN, adminPage });
+  const handler = gatewayHandler({ recorder, log, token: process.env.API_ACCESS_TOKEN, adminPage, relay: dmRelay?.registrations });
   const server = Bun.serve({
     hostname: host, port, maxRequestBodySize: 16 * 1024,
     idleTimeout: 30,
@@ -32,6 +32,7 @@ if (import.meta.main) {
     try {
       await server.stop();
       await recorder.close();
+      dmRelay?.close();
     } catch {
       log('Could not stop the recorder cleanly.');
       process.exitCode = 1;
