@@ -5,6 +5,7 @@ import { savedWhatsAppLink, whatsappFactory } from './whatsapp.ts';
 import { databaseConfig, runtimeConfig } from './config.ts';
 import { gatewayHandler } from './gateway-api.ts';
 import type { Logger } from './boundary.ts';
+import { configuredRelay } from './relay-runtime.ts';
 
 if (import.meta.main) {
   process.umask(0o077);
@@ -12,7 +13,8 @@ if (import.meta.main) {
   const db = databaseConfig(process.env);
   const store = makeStore(db);
   const log: Logger = message => console.error(message);
-  const recorder = makeRecorder({ makeSocket: whatsappFactory(authDir, log), store, hosted: db.hosted, log, recovery: savedWhatsAppLink(authDir) });
+  const dmRelay = configuredRelay(process.env, log);
+  const recorder = makeRecorder({ makeSocket: whatsappFactory(authDir, log), store, hosted: db.hosted, log, recovery: savedWhatsAppLink(authDir), dmRelay });
   const adminPage = serveAdminUi ? {
     advertisedPort, html: await readFile(new URL('../dist/admin.html', import.meta.url)),
   } : undefined;

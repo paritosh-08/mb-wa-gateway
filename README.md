@@ -1,6 +1,6 @@
 # MediBuddy WhatsApp gateway
 
-The gateway records WhatsApp messages and supported attachments to PostgreSQL and private storage. It does not send chat replies.
+The gateway records WhatsApp messages and supported attachments to PostgreSQL and private storage. By default it does not send chat replies. Operators can separately opt individual direct chats into the [PromptQL DM relay](docs/mcp-dm-relay.md).
 
 Choose how to run it:
 
@@ -69,5 +69,5 @@ For a release, push a SemVer Git tag such as `v0.1.0` or `v0.1.0-rc.1` on a revi
 
 Install Bun 1.5.0 (the version pinned in `package.json` and Docker), then run `just setup` and `just check`. The latter runs the strict TypeScript check and synthetic tests without Supabase credentials or a WhatsApp link. Use `just typecheck` or `just test` to run either check separately. The test command also builds the typed browser script into the HTML asset.
 
-- Normal startup is recorder-only. The [MCP DM relay foundation](docs/mcp-dm-relay.md) and the [older one-DM recorder fixture](prototype/README.md) are exercised offline. No environment variable enables forwarding DM text to PromptQL or sending WhatsApp replies.
+- Normal startup is recorder-only. The [opt-in MCP DM relay](docs/mcp-dm-relay.md) is tested offline with synthetic WhatsApp and PromptQL data, including multiple DMs, progress, quotes, and artifacts. The [older one-DM recorder fixture](prototype/README.md) is not the normal gateway relay.
 - The archive policy is tested with synthetic identities and storage adapters. It restricts rows and files to the owner unless the owner grants access to one service account. That grant is separate from consent to relay a DM. There is no archive HTTP endpoint, live PromptQL claim mapping, or migration that grants SaaS users access; the Supabase recorder key stays server-side.

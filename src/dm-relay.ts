@@ -10,7 +10,7 @@ export const relayText = z.string().max(4_000).refine(value => Boolean(value.tri
 const surface = z.object({ account: dm, peer: dm });
 const binding = surface.extend({ botId, revision: id, enabledAt: z.number().int().nonnegative() }).strict();
 // A private bot is reserved for one originating DM. Fail closed on ambiguous configuration.
-const bindings = z.array(binding).max(256).refine(entries =>
+export const relayBindings = z.array(binding).max(256).refine(entries =>
   new Set(entries.map(entry => entry.botId)).size === entries.length &&
   new Set(entries.map(routeKey)).size === entries.length);
 const batchSchema = z.object({
@@ -23,44 +23,43 @@ const packetSchema = z.object({
   key: z.object({ remoteJid: dm, fromMe: z.literal(false), id, participant: z.nullish(z.literal('')) }),
   message: z.union([
     z.object({ conversation: relayText }).strict(),
-    // No quoted/context-bearing text or wrapper variants. Do not normalize away evidence.
-    z.object({ extendedTextMessage: z.object({ text: relayText }).strict() }).strict(),
+    // Retain only new text from ordinary previews/quotes. Never unwrap a payload.
+    z.object({ extendedTextMessage: z.object({
+      text: relayText, viewOnce: z.boolean().nullish().refine(value => value !== true),
+      contextInfo: z.object({ expiration: z.literal(0).nullish(), ephemeralSettingTimestamp: absent,
+        ephemeralSharedSecret: absent, disappearingMode: absent }).nullish(),
+    }).transform(({ text }) => ({ text })) }).strict(),
   ]),
   messageTimestamp: wireNumber,
   ephemeralStartTimestamp: absent, ephemeralDuration: absent, ephemeralOffToOn: absent, keepInChat: absent,
 });
 export const askHandle = z.object({ botId, eventId }).strict();
-const provenFinal = askHandle.extend({ kind: z.literal('exact-final'), text: relayText }).strict();
-const unavailable = ['unsupported', 'rejected', 'delivery-unknown'] as const;
 const askOutcome = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('accepted'), handle: askHandle }).strict(),
-  z.object({ kind: z.enum(unavailable) }).strict(),
+  z.object({ kind: z.enum(['rejected', 'delivery-unknown']) }).strict(),
 ]);
-const sent = z.object({ kind: z.literal('sent') }).strict();
 
-type Route = Readonly<z.infer<typeof binding>>;
+export type RelayRoute = Readonly<z.infer<typeof binding>>;
+export const relayQuote = packetSchema.pick({ key: true, message: true });
+export type RelayQuote = Readonly<z.infer<typeof relayQuote>>;
+type Route = RelayRoute;
 type Surface = Readonly<z.infer<typeof surface>>;
 export type AskHandle = Readonly<z.infer<typeof askHandle>>;
 export type AskOutcome = z.infer<typeof askOutcome>;
-// Only a trusted, final-only server read may implement readFinal. Current PromptQL MCP cannot.
-export type ExactExchange = {
-  ask: (route: Route, text: string, signal: AbortSignal) => Promise<unknown>;
-  readFinal: (route: Route, handle: AskHandle, signal: AbortSignal) => Promise<unknown>;
-};
+export type RelaySubmit = (route: RelayRoute, quote: RelayQuote, ask: () => Promise<string | undefined>) => Promise<boolean | undefined>;
 type Source = {
+  submit: RelaySubmit;
   account: unknown;
   event: unknown;
   // Bound by the caller to the original linked account and socket generation; abort on unlink/disconnect.
   signal: AbortSignal;
   current: (account: string) => boolean;
 };
-type State = 'not-authorized' | 'busy' | 'duplicate' | 'claim-failed' | 'unsupported' |
-  'ask-rejected' | 'delivery-unknown' | 'unverified-final' | 'replied';
+type State = 'not-authorized' | 'busy' | 'duplicate' | 'claim-failed' | 'ask-rejected' | 'delivery-unknown' | 'posted';
 type Options = {
   readBindings: () => unknown; // Synchronous trusted consent snapshot; fresh on each gate.
   claim: (key: string) => Promise<boolean>; // Must persist before resolving true.
-  exchange: ExactExchange;
-  reply: (target: Surface, text: string, signal: AbortSignal) => Promise<unknown>;
+  ask: (route: Route, text: string, signal: AbortSignal, authorized: () => boolean) => Promise<unknown>;
   now?: () => number;
 };
 
@@ -70,9 +69,8 @@ const maxPending = 16;
 const maxPerDm = 4;
 const exchangeMs = 60_000;
 
-// Offline injection only. No executable wires in a production consent source,
-// final reader, or WhatsApp sender. This module has no archive store or credentials.
-export function makeDmRelay({ readBindings, claim, exchange, reply, now = Date.now }: Options) {
+// This module has no archive store or credentials.
+export function makeDmRelay({ readBindings, claim, ask, now = Date.now }: Options) {
   const queues = new Map<string, { tail: Promise<State>; size: number }>();
   let pending = 0;
 
@@ -81,7 +79,7 @@ export function makeDmRelay({ readBindings, claim, exchange, reply, now = Date.n
       const clock = now();
       if (!source.current(target.account) || source.signal.aborted || !Number.isSafeInteger(clock) ||
           !Number.isSafeInteger(sentAt) || clock - sentAt < 0 || clock - sentAt > maxAge) return;
-      const parsed = bindings.safeParse(readBindings());
+      const parsed = relayBindings.safeParse(readBindings());
       if (!parsed.success) return;
       const route = parsed.data.find(entry => entry.account === target.account && entry.peer === target.peer);
       // Use strict ordering because WhatsApp timestamps have only whole-second precision.
@@ -90,7 +88,7 @@ export function makeDmRelay({ readBindings, claim, exchange, reply, now = Date.n
     return undefined;
   }
 
-  async function dispatch(source: Source, target: Surface, initial: Route, sentAt: number, messageId: string, text: string): Promise<State> {
+  async function dispatch(source: Source, target: Surface, initial: Route, sentAt: number, quote: RelayQuote, text: string): Promise<State> {
     const signal = AbortSignal.any([source.signal, AbortSignal.timeout(exchangeMs)]);
     function authorized() {
       const route = routeFor(target, sentAt, source);
@@ -98,38 +96,34 @@ export function makeDmRelay({ readBindings, claim, exchange, reply, now = Date.n
     }
     if (!authorized()) return 'not-authorized';
     // Do not put the assignment/revision in the key: rebinding doesn't replay old events.
-    const key = createHash('sha256').update(JSON.stringify(['dm-mcp-v1', target.account, target.peer, messageId])).digest('hex');
+    const key = createHash('sha256').update(JSON.stringify(['dm-mcp-v1', target.account, target.peer, quote.key.id])).digest('hex');
+    let state: State = 'not-authorized';
     try {
-      const result = await claim(key);
-      if (result === false) return 'duplicate';
-      if (result !== true) return 'claim-failed';
-    } catch { return 'claim-failed'; }
-    if (!authorized()) return 'not-authorized';
-    let outcome;
-    try { outcome = askOutcome.safeParse(await exchange.ask(initial, text, signal)); }
-    catch { return 'delivery-unknown'; }
-    if (!outcome.success || outcome.data.kind === 'delivery-unknown') return 'delivery-unknown';
-    if (outcome.data.kind === 'unsupported') return 'unsupported';
-    if (outcome.data.kind === 'rejected') return 'ask-rejected';
-    if (outcome.data.kind !== 'accepted' || outcome.data.handle.botId !== initial.botId) return 'unverified-final';
-    if (!authorized()) return 'not-authorized';
-    const handle = Object.freeze(outcome.data.handle);
-    let final;
-    try { final = provenFinal.safeParse(await exchange.readFinal(initial, handle, signal)); }
-    catch { return 'unverified-final'; }
-    if (!final.success || final.data.botId !== handle.botId || final.data.eventId !== handle.eventId) return 'unverified-final';
-    if (!authorized()) return 'not-authorized';
-    try { return sent.safeParse(await reply(target, final.data.text, signal)).success ? 'replied' : 'delivery-unknown'; }
-    catch { return 'delivery-unknown'; }
+      await source.submit(initial, quote, async () => {
+        if (!authorized()) return undefined;
+        try {
+          const claimed = await claim(key);
+          if (claimed !== true) { state = claimed === false ? 'duplicate' : 'claim-failed'; return undefined; }
+        } catch { state = 'claim-failed'; return undefined; }
+        if (!authorized()) return undefined;
+        state = 'delivery-unknown';
+        const outcome = askOutcome.safeParse(await ask(initial, text, signal, authorized)).data;
+        if (outcome?.kind === 'rejected') state = 'ask-rejected';
+        if (outcome?.kind !== 'accepted' || outcome.handle.botId !== initial.botId) return undefined;
+        state = 'posted';
+        return outcome.handle.eventId;
+      });
+    } catch { /* Do not retry even if acknowledgement was lost. */ }
+    return state;
   }
 
-  function submit(source: Source, target: Surface, initial: Route, sentAt: number, messageId: string, text: string): Promise<State> {
+  function submit(source: Source, target: Surface, initial: Route, sentAt: number, quote: RelayQuote, text: string): Promise<State> {
     const key = routeKey(target);
     const queue = queues.get(key) ?? { tail: Promise.resolve<State>('busy'), size: 0 };
     if (pending >= maxPending || queue.size >= maxPerDm) return Promise.resolve('busy');
     pending++;
     queue.size++;
-    queue.tail = queue.tail.then(() => dispatch(source, target, initial, sentAt, messageId, text)).finally(() => {
+    queue.tail = queue.tail.then(() => dispatch(source, target, initial, sentAt, quote, text)).finally(() => {
       pending--;
       if (--queue.size === 0) queues.delete(key);
     });
@@ -152,7 +146,7 @@ export function makeDmRelay({ readBindings, claim, exchange, reply, now = Date.n
       const route = routeFor(target, sentAt, source);
       if (!route) continue;
       const text = 'conversation' in message ? message.conversation : message.extendedTextMessage.text;
-      work.push(submit(source, target, route, sentAt, key.id, text));
+      work.push(submit(source, target, route, sentAt, { key, message }, text));
     }
     return Promise.all(work);
   };

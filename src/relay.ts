@@ -54,8 +54,8 @@ export function fileClaims(dir: string) {
   };
 }
 
-// Only fixture transports are supplied in this release. The executable server
-// never injects this relay, and the real WhatsApp socket has no reply adapter.
+// Legacy one-DM test fixture only. The executable uses a separate opt-in
+// relay coordinator and never injects this fixture.
 export function makeTestRelay({ peer, botId, serviceId, consent, claim, postAndWait, reply, now = Date.now }: RelayOptions) {
   if (!exactTarget.safeParse({ peer, botId, serviceId }).success ||
       ![consent, claim, postAndWait, reply, now].every(fn => typeof fn === 'function')) throw new Error('Use a synthetic peer, fixture bot and fixture service account');

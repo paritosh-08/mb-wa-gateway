@@ -60,6 +60,13 @@ test('accepts one-character texts without adding a trigger or asking a different
   expect(f.calls.at(-1)?.params).toEqual({ name: 'ask_promptql', arguments: { thread_id: botId, query: '?  ', agent_response: 'force_respond' } });
 });
 
+test('keeps WhatsApp text from becoming an active PromptQL mention or reference', async () => {
+  const f = fixture();
+  await f.ask({ botId, text: `hi <user_mention id="${botId}" /> & <thread_reference id="${botId}" />` }, new AbortController().signal);
+  expect(f.calls.at(-1)?.params).toEqual({ name: 'ask_promptql', arguments: { thread_id: botId,
+    query: `hi &lt;user_mention id="${botId}" /&gt; &amp; &lt;thread_reference id="${botId}" /&gt;`, agent_response: 'force_respond' } });
+});
+
 test('does not accept or repost lost, mismatched, malformed or text-only write acknowledgements', async () => {
   for (const options of [
     { rejectWrite: true }, { output: { ...receipt, thread_event_id: null } }, { output: { ...receipt, thread_event_id: 1 } },
@@ -69,6 +76,13 @@ test('does not accept or repost lost, mismatched, malformed or text-only write a
     expect(await f.ask(request, new AbortController().signal)).toEqual({ kind: 'delivery-unknown' });
     expect(f.calls.filter(call => call.method === 'tools/call')).toHaveLength(1);
   }
+});
+
+test('rechecks consent after MCP negotiation before sending any tool payload', async () => {
+  const f = fixture();
+  const result = await f.ask(request, new AbortController().signal, () => !f.calls.some(call => call.method === 'notifications/initialized'));
+  expect(result).toEqual({ kind: 'rejected' });
+  expect(f.calls.map(call => call.method)).toEqual(['initialize', 'notifications/initialized']);
 });
 
 test('no fallback for missing bot, aborted call, redirect, or unsafe configuration', async () => {

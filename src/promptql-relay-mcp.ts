@@ -16,18 +16,35 @@ const inputs = z.object({ botId, text: relayText }).strict();
 const posted = z.object({ status: z.literal('success'), thread_id: botId, thread_event_id: eventId });
 const timeLimitMs = 10_000;
 
-// Existing PromptQL MCP write contract. This is not an ExactExchange: current
-// PromptQL MCP cannot supply a final-only result tied to this specific event.
-// Do not wire this to the recorder or submit WhatsApp text before that read exists.
+// Continue an existing bot through MCP. Reading each visible post and its quote
+// target is handled independently of the ask receipt.
 export function makePromptqlMcpAsk(config: unknown, fetchFn: FetchLike = globalThis.fetch) {
+  const call = makePromptqlMcpCall(config, fetchFn);
+
+  return async (input: unknown, signal: AbortSignal, authorized: () => boolean = () => true): Promise<AskOutcome> => {
+    const target = inputs.safeParse(input);
+    if (!target.success || signal.aborted) return { kind: 'rejected' };
+    const result = await call('ask_promptql', {
+      // Preserve external text as text, not PromptQL mention/reference markup.
+      // The MCP input also has a three-character minimum.
+      thread_id: target.data.botId,
+      query: target.data.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').padEnd(3),
+      agent_response: 'force_respond',
+    }, signal, authorized);
+    if (!result.called) return { kind: 'rejected' };
+    if (!result.result || result.result.isError) return { kind: 'delivery-unknown' };
+    const receipt = posted.safeParse(result.result.structuredContent);
+    if (!receipt.success || receipt.data.thread_id !== target.data.botId) return { kind: 'delivery-unknown' };
+    return { kind: 'accepted', handle: { botId: receipt.data.thread_id, eventId: receipt.data.thread_event_id } };
+  };
+}
+
+export function makePromptqlMcpCall(config: unknown, fetchFn: FetchLike = globalThis.fetch) {
   const parsed = z.object({ endpoint, token }).strict().safeParse(config);
   if (!parsed.success) throw new Error('Invalid PromptQL MCP relay configuration');
   const url = parsed.data.endpoint;
   const authorization = `pat ${parsed.data.token}`;
-
-  return async (input: unknown, signal: AbortSignal): Promise<AskOutcome> => {
-    const target = inputs.safeParse(input);
-    if (!target.success || signal.aborted) return { kind: 'rejected' };
+  return async (name: string, args: Record<string, unknown>, signal: AbortSignal, authorized: () => boolean = () => true) => {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeLimitMs)]);
     const transport = new StreamableHTTPClientTransport(url, {
       requestInit: { headers: { authorization }, redirect: 'error' },
@@ -38,20 +55,14 @@ export function makePromptqlMcpAsk(config: unknown, fetchFn: FetchLike = globalT
     let submitted = false;
     try {
       await client.connect(transport, { signal: deadline, timeout: timeLimitMs });
-      if (deadline.aborted) return { kind: 'rejected' };
+      if (deadline.aborted || !authorized()) return { called: false };
       submitted = true;
-      const result = await client.callTool({ name: 'ask_promptql', arguments: {
-        // The MCP input has a three-character minimum. Keep short messages, e.g. "?".
-        thread_id: target.data.botId, query: target.data.text.padEnd(3), agent_response: 'force_respond',
-      } }, undefined, { signal: deadline, timeout: timeLimitMs });
-      if (result.isError) return { kind: 'delivery-unknown' };
-      const receipt = posted.safeParse(result.structuredContent);
-      if (!receipt.success || receipt.data.thread_id !== target.data.botId) return { kind: 'delivery-unknown' };
-      return { kind: 'accepted', handle: { botId: receipt.data.thread_id, eventId: receipt.data.thread_event_id } };
+      const result = await client.callTool({ name, arguments: args }, undefined, { signal: deadline, timeout: timeLimitMs });
+      return { called: true, result };
     } catch {
       // SDK errors may include upstream bodies. Do not surface text, URLs, or credentials.
       // No authentication fallback and no retry after an ambiguous write.
-      return { kind: submitted ? 'delivery-unknown' : 'rejected' };
+      return { called: submitted };
     } finally {
       await transport.terminateSession().catch(() => {});
       await client.close().catch(() => {});
