@@ -69,5 +69,5 @@ For a release, push a SemVer Git tag such as `v0.1.0` or `v0.1.0-rc.1` on a revi
 
 Install Bun 1.5.0 (the version pinned in `package.json` and Docker), then run `just setup` and `just check`. The latter runs the strict TypeScript check and synthetic tests without Supabase credentials or a WhatsApp link. Use `just typecheck` or `just test` to run either check separately. The test command also builds the typed browser script into the HTML asset.
 
-- The one-DM relay is exercised through the recorder with test transports. Normal startup is recorder-only: no environment variable enables replies and there is no live PromptQL or WhatsApp reply adapter. See [the relay notes](prototype/README.md).
+- Normal startup is recorder-only. The [MCP DM relay foundation](docs/mcp-dm-relay.md) and the [older one-DM recorder fixture](prototype/README.md) are exercised offline. No environment variable enables forwarding DM text to PromptQL or sending WhatsApp replies.
 - The archive policy is tested with synthetic identities and storage adapters. It restricts rows and files to the owner unless the owner grants access to one service account. That grant is separate from consent to relay a DM. There is no archive HTTP endpoint, live PromptQL claim mapping, or migration that grants SaaS users access; the Supabase recorder key stays server-side.
