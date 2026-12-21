@@ -1,0 +1,28 @@
+# Standalone recorder: docker compose -f compose.recorder.yaml up --build --wait
+services:
+  recorder:
+    image: mb-wa-gateway:local-dev
+    build:
+      context: .
+      target: recorder
+    init: true
+    ports:
+      - '127.0.0.1:${PORT:-3100}:3000'
+    environment:
+      PORT: '3000'
+      ADMIN_HTTP_PORT: ${PORT:-3100}
+      BIND_HOST: 0.0.0.0
+      WA_AUTH_DIR: /data/wa-auth
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
+    volumes:
+      - wa-auth:/data
+    healthcheck:
+      test: ['CMD', 'node', '-e', 'fetch("http://127.0.0.1:3000/").then(r=>{if(r.status!==401)process.exit(1)}).catch(()=>process.exit(1))']
+      interval: 3s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  wa-auth:

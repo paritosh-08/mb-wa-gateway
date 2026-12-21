@@ -1,29 +1,16 @@
 services:
   recorder:
-    image: mb-wa-gateway:local-dev
-    build: .
-    init: true
-    ports:
-      - '127.0.0.1:${PORT:-3100}:3000'
+    extends:
+      file: compose.recorder.yaml
+      service: recorder
     environment:
-      PORT: '3000'
-      ADMIN_HTTP_PORT: ${PORT:-3100}
-      BIND_HOST: 0.0.0.0
-      WA_AUTH_DIR: /data/wa-auth
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
-      SUPABASE_URL: ${SUPABASE_URL:-}
-      SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
-    volumes:
-      - wa-auth:/data
+      # Local mode never uses hosted Supabase credentials from .env.
+      SUPABASE_URL: http://supabase:54321
+      SUPABASE_SECRET_KEY: sb_secret_local_development_only
     networks: [default, local-api]
     depends_on:
       supabase:
         condition: service_healthy
-    healthcheck:
-      test: ['CMD', 'node', '-e', 'fetch("http://127.0.0.1:3000/").then(r=>{if(r.status!==401)process.exit(1)}).catch(()=>process.exit(1))']
-      interval: 3s
-      timeout: 3s
-      retries: 12
 
   supabase:
     image: mb-wa-gateway-supabase-fixture:local-dev

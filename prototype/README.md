@@ -1,6 +1,6 @@
 # One-DM relay — offline prototype
 
-Run `node --test test/relay-prototype.test.js` from the workspace root. The tests use fabricated WhatsApp events, a mock private bot, a mock reply service and a temporary directory. There are no network adapters, tokens, real identifiers, or recorder/Compose changes. The existing recorder image does not include `prototype/`.
+Run `node --test test/relay-prototype.test.js test/relay-recorder.test.js` from the workspace root after `npm ci`. These tests use fabricated WhatsApp events, a mock private bot, a mock reply service and a temporary directory. The recorder can inject the relay in a local test, but its executable never does so. There are no live network adapters, tokens, real identifiers, or configuration settings for replies.
 
 The prototype accepts a successfully stored, recent incoming text message in one exact configured DM. It ignores groups, other DMs, aliases, our own messages, history replay, attachments, and unrecognized payloads. It checks that the opt-in covers the exact peer, bot and service identity before posting and again before replying. The response must match the bot, service and request; the reply destination is always the original fixed peer. The prototype never acts on instructions inside message text.
 

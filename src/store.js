@@ -1,4 +1,7 @@
+import { z } from 'zod';
+
 const BATCH_SIZE = 100;
+const insertedRows = z.array(z.object({ chat_id: z.string(), message_id: z.string() })).max(BATCH_SIZE);
 
 export function makeStore({ url, key, fetchImpl = fetch, delay = (ms) => new Promise(r => setTimeout(r, ms)) }) {
   const origin = new URL(url);
@@ -35,14 +38,23 @@ export function makeStore({ url, key, fetchImpl = fetch, delay = (ms) => new Pro
   }
 
   return {
-    async writeRows(rows) {
+    async writeRows(rows, { identifyNew = false } = {}) {
+      const inserted = [];
       for (let offset = 0; offset < rows.length; offset += BATCH_SIZE) {
-        await request('wa_messages', { on_conflict: 'chat_id,message_id' }, {
+        const response = await request('wa_messages', {
+          on_conflict: 'chat_id,message_id', ...(identifyNew ? { select: 'chat_id,message_id' } : {}),
+        }, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Prefer: 'resolution=ignore-duplicates,return=minimal' },
+          headers: { 'Content-Type': 'application/json', Prefer: `resolution=ignore-duplicates,return=${identifyNew ? 'representation' : 'minimal'}` },
           body: JSON.stringify(rows.slice(offset, offset + BATCH_SIZE)),
         });
+        if (identifyNew) {
+          const result = insertedRows.safeParse(await response.json());
+          if (!result.success) throw new Error('Unexpected Supabase insert confirmation');
+          inserted.push(...result.data);
+        }
       }
+      return inserted;
     },
     async uploadMedia(path, mime, bytes) {
       if (!/^[0-9a-f]{64}$/.test(path)) throw new Error('Invalid media key');
