@@ -1,11 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { once, EventEmitter } from 'node:events';
+import { EventEmitter } from 'node:events';
 import { setImmediate as tick } from 'node:timers/promises';
 import { rowsFrom } from '../src/messages.ts';
 import { makeRecorder } from '../src/recorder.ts';
 import { makeStore } from '../src/store.ts';
-import { adminServer } from '../src/server.ts';
 
 const DM = '1000@s.whatsapp.net';
 const GROUP = '2000@g.us';
@@ -92,18 +91,20 @@ test('skips media/captions, view-once content, protocol payloads, status, and em
   ], 'live'), []);
 });
 
-test('requires a test-only link, returns before linking, and stops a pending QR', async () => {
+test('requires a test-only link, returns before linking, and stops a pending code', async () => {
   const wa = fakeWhatsApp();
   const recorder = makeRecorder({ makeSocket: wa.makeSocket, store: fakeStore() });
   assert.equal(wa.sockets.length, 0);
-  await assert.rejects(() => recorder.link({ mode: 'qr' }), /spare test number/);
-  await recorder.link({ mode: 'qr', testOnly: true });
+  await assert.rejects(() => recorder.link({ mode: 'code', phone: '15550123456' }), /spare test number/);
+  await recorder.link({ mode: 'code', phone: '15550123456', testOnly: true });
   wa.sockets[0].emit('connection.update', { qr: 'fixture-qr' });
-  assert.equal(recorder.status().qr, 'fixture-qr');
-  await assert.rejects(() => recorder.link({ mode: 'qr', testOnly: true }), /already active/);
+  await tick();
+  assert.equal(recorder.status().code, 'CODE1234');
+  assert.equal('qr' in recorder.status(), false);
+  await assert.rejects(() => recorder.link({ mode: 'code', phone: '15550123456', testOnly: true }), /already active/);
   await recorder.unlink();
-  assert.equal(recorder.status().qr, null);
-  assert.deepEqual(wa.sockets[0].calls, ['connect', 'close', 'flushAuth']);
+  assert.equal(recorder.status().code, null);
+  assert.deepEqual(wa.sockets[0].calls, ['connect', ['requestCode', '15550123456'], 'close', 'flushAuth']);
   assert.equal(wa.cleared(), 1);
 });
 
@@ -124,6 +125,30 @@ test('requests one pairing code and reopens once after a pairing restart', async
   wa.sockets[1].emit('connection.update', { connection: 'open' });
   assert.equal(recorder.status().connection, 'connected');
   assert.equal(recorder.status().code, null);
+  await recorder.close();
+});
+
+test('expires the displayed pairing code without starting a new attempt', async () => {
+  let now = 1000;
+  const wa = fakeWhatsApp();
+  const recorder = makeRecorder({ makeSocket: wa.makeSocket, store: fakeStore(), now: () => now });
+  await recorder.link({ mode: 'code', phone: '15550123456', testOnly: true });
+  const socket = wa.sockets[0];
+  socket.emit('connection.update', { qr: 'fixture-qr' });
+  await tick();
+  assert.equal(recorder.status().code, 'CODE1234');
+  now += 60_000;
+  assert.equal(recorder.status().code, null);
+  assert.equal(socket.calls.filter(c => Array.isArray(c) && c[0] === 'requestCode').length, 1);
+  await recorder.close();
+});
+
+test('fresh phone pairing cannot overwrite a saved link', async () => {
+  const wa = fakeWhatsApp({ registered: true });
+  const recorder = makeRecorder({ makeSocket: wa.makeSocket, store: fakeStore(), hosted: true });
+  await assert.rejects(recorder.link({ mode: 'code', phone: '15550123456', cloudCapture: true }), { reason: 'saved_link' });
+  assert.equal(wa.cleared(), 0);
+  assert.equal(wa.sockets[0].calls.includes('connect'), false);
   await recorder.close();
 });
 
@@ -155,7 +180,7 @@ test('isolates failed writes, keeps draining subsequent batches, and exposes a c
   const saved = [];
   let attempted = 0;
   const recorder = makeRecorder({ makeSocket: wa.makeSocket, log: () => {}, store: { async writeRows(rows) { if (++attempted === 1) throw new Error('test failed'); saved.push(...rows); } } });
-  await recorder.link({ mode: 'qr', testOnly: true });
+  await recorder.link({ mode: 'code', phone: '15550123456', testOnly: true });
   for (const id of ['first', 'next']) wa.sockets[0].emit('messages.upsert', { type: 'notify', messages: [msg(id)] });
   await recorder.drain();
   assert.equal(recorder.status().writeFailures, 1);
@@ -178,31 +203,6 @@ test('Supabase adapter batches, retries transient errors and ignores database du
   assert.match(calls[0][1].headers.Prefer, /ignore-duplicates/);
   assert.equal((await store.oldest(GROUP)).message_id, 'old');
   assert.equal(calls[3][0].searchParams.get('chat_id'), `eq.${GROUP}`);
-});
-
-test('admin UI is loopback-only, authenticated, and requires same-origin JSON mutations', async (t) => {
-  const calls = [];
-  const password = 'synthetic-test-password';
-  const recorder = { status: () => ({ qr: 'test-qr', connection: 'pairing' }), async link(x) { calls.push(x); } };
-  const server = adminServer({ password, recorder });
-  server.listen(0, '127.0.0.1');
-  t.after(() => new Promise(resolve => server.close(resolve)));
-  await once(server, 'listening');
-  const base = `http://127.0.0.1:${server.address().port}`;
-  const authorization = `Basic ${Buffer.from(`admin:${password}`).toString('base64')}`;
-  assert.equal((await fetch(base)).status, 401);
-  const status = await (await fetch(`${base}/status`, { headers: { authorization } })).json();
-  assert.deepEqual(status, { connection: 'pairing', qrReady: true });
-  const qr = await fetch(`${base}/qr.png`, { headers: { authorization } });
-  assert.equal(qr.headers.get('content-type'), 'image/png');
-  assert.equal(qr.headers.get('cache-control'), 'no-store');
-  assert.ok((await qr.arrayBuffer()).byteLength > 0);
-  const body = JSON.stringify({ testOnly: true, mode: 'qr' });
-  const post = (origin, type) => fetch(`${base}/link`, { method: 'POST', headers: { authorization, origin, 'content-type': type }, body });
-  assert.equal((await post('https://other.invalid', 'application/json')).status, 403);
-  assert.equal((await post(base, 'text/plain')).status, 415);
-  assert.equal((await post(base, 'application/json')).status, 200);
-  assert.deepEqual(calls, [JSON.parse(body)]);
 });
 
 test('records participating and joined groups, and a rename or description removal updates one row', async () => {

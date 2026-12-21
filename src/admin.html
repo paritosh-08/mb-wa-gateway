@@ -10,7 +10,6 @@
   h2 { margin-top: 0; font-size: 1.25rem; }
   input, select, button { font: inherit; padding: .3rem .5rem; margin: .3rem 0; }
   #test { margin-right: .4rem; } label, output { display: block; }
-  img { max-width: min(260px, 100%); }
   #result, #error { color: CanvasText; font-weight: 650; }
 </style>
 <h1>WhatsApp test recorder</h1>
@@ -20,11 +19,10 @@
   <h2 id="pairing">1. Link a test number</h2>
   <label><input type="checkbox" id="test"> <span id="consent">I’m using a spare number and test chats only.</span></label>
   <label for="mode">Method</label>
-  <select id="mode"><option value="qr">QR</option><option value="code">Pairing code</option><option value="resume">Reconnect saved link</option></select>
+  <select id="mode"><option value="code">Pairing code</option><option value="resume">Reconnect saved link</option></select>
   <label id="phone-label" for="phone" hidden>Phone number with country code</label>
   <input id="phone" inputmode="numeric" autocomplete="off" hidden>
   <div><button id="link" disabled>Start linking</button> <button id="unlink">Unlink or stop</button></div>
-  <img id="qr" alt="Scan with WhatsApp Linked Devices" hidden>
   <output id="code"></output>
 </section>
 <section id="history-section" aria-labelledby="history">

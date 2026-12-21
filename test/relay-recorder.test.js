@@ -52,7 +52,7 @@ async function fixture(t) {
         async reply(reply) { lines.push(reply); },
       }) : undefined;
       const recorder = makeRecorder({ makeSocket: async () => socket, store, relay, hosted, log: () => {} });
-      await recorder.link({ mode: 'qr', testOnly: true, cloudCapture: true });
+      await recorder.link({ mode: 'code', phone: '15550123456', testOnly: true, cloudCapture: true });
       socket.emit('connection.update', { connection: 'open' });
       return { recorder, socket, batch: (type, ...messages) => socket.emit('messages.upsert', { type, messages }) };
     },

@@ -1,14 +1,14 @@
 import { z } from 'zod';
 import { chatIdSchema } from './messages.ts';
 
-const common = { testOnly: z.unknown(), cloudCapture: z.unknown() };
+const phoneInput = z.string().regex(/^[1-9]\d{7,14}$/);
+const consent = { testOnly: z.boolean().optional(), cloudCapture: z.boolean().optional() };
+export const linkConsent = z.object(consent);
 export const linkInput = z.discriminatedUnion('mode', [
-  z.object({ mode: z.literal('qr'), ...common }),
-  z.object({ mode: z.literal('code'), phone: z.string().regex(/^[1-9]\d{7,14}$/), ...common }),
-  z.object({ mode: z.literal('resume'), ...common }),
+  z.strictObject({ mode: z.literal('code'), phone: phoneInput, ...consent }),
+  z.strictObject({ mode: z.literal('resume'), ...consent }),
 ]);
-export const linkFields = z.object({ mode: z.enum(['qr', 'code', 'resume']), ...common }).loose();
-export const olderInput = z.object({ chatId: chatIdSchema });
+export const olderInput = z.strictObject({ chatId: chatIdSchema });
 export type Link = z.infer<typeof linkInput>;
 export type ControlFailure = 'link_confirmation' | 'phone' | 'link_active' | 'no_saved_link' | 'saved_link' |
   'transition' | 'chat_id' | 'not_connected' | 'history_pending' | 'no_anchor' | 'link_changed';
@@ -17,8 +17,10 @@ export class ControlError extends Error {
 }
 
 export const connection = z.enum(['idle', 'connecting', 'connected', 'pairing', 'disconnected', 'error']);
-export const adminStatus = z.object({
-  connection, hosted: z.boolean(), qrReady: z.boolean(), code: z.string().nullable(), lastError: z.string().nullable(),
+export const gatewayStatus = z.object({
+  connection, hosted: z.boolean(), lastError: z.string().nullable(),
   historyBatches: z.number(), writeFailures: z.number(), groupSyncFailures: z.number(), dmSyncFailures: z.number(),
   mediaFailures: z.number(), mediaSkipped: z.number(),
 });
+
+export const pairingView = z.object({ code: z.string().nullable() });

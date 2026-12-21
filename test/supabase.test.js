@@ -137,9 +137,9 @@ test('hosted linking checks authorization before making a socket and receives hi
     makeSocket: async () => { attempts++; return sockets; },
     store: { writeRows: async batch => { rows.push(...batch); } }, hosted: true,
   });
-  await assert.rejects(() => recorder.link({ mode: 'qr' }), /available past/);
+  await assert.rejects(() => recorder.link({ mode: 'code', phone: '15550123456' }), /available past/);
   assert.equal(attempts, 0);
-  await recorder.link({ mode: 'qr', cloudCapture: true });
+  await recorder.link({ mode: 'code', phone: '15550123456', cloudCapture: true });
   events.emit('connection.update', { connection: 'open' });
   events.emit('messaging-history.set', { messages: [msg('pairing-history', group)] });
   await recorder.drain();
