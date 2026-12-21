@@ -2,7 +2,6 @@ import { setTimeout as wait } from 'node:timers/promises';
 
 export type SavedLink = 'absent' | 'saved' | 'blocked';
 export type Recovery = {
-  automatic: boolean;
   savedLink: () => Promise<SavedLink>;
   revoked: () => Promise<boolean>;
   blockRevoked: () => Promise<void>;

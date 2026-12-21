@@ -164,7 +164,7 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
       session.starting = recoverSocket(session, status, finished, { mode: 'restart' });
       return;
     }
-    if (recovery?.automatic && registered && (openedAt !== undefined || mode !== 'code') && (kind === 'transient' || kind === 'restart_required')) {
+    if (recovery && registered && (openedAt !== undefined || mode !== 'code') && (kind === 'transient' || kind === 'restart_required')) {
       if (openedAt !== undefined && now() - openedAt >= stableConnectionMs) session.retries = 0;
       const ms = retryDelay(session.retries++);
       if (ms !== undefined) {
@@ -289,7 +289,7 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
       return { ...status, code, mediaFailureReasons: { ...state.mediaFailureReasons }, hosted };
     },
     async resumeOnStartup() {
-      if (!recovery?.automatic || current || transition || closed) return;
+      if (!recovery || current || transition || closed) return;
       const session = newSession();
       current = session;
       transition = true;

@@ -8,11 +8,11 @@ import type { Logger } from './boundary.ts';
 
 if (import.meta.main) {
   process.umask(0o077);
-  const { port, advertisedPort, host, authDir, mode, autoReconnect } = runtimeConfig(process.env);
+  const { port, advertisedPort, host, authDir, mode } = runtimeConfig(process.env);
   const db = databaseConfig(process.env);
   const store = makeStore(db);
   const log: Logger = message => console.error(message);
-  const recorder = makeRecorder({ makeSocket: whatsappFactory(authDir, log), store, hosted: db.hosted, log, recovery: mode === 'api' ? { ...savedWhatsAppLink(authDir), automatic: autoReconnect } : undefined });
+  const recorder = makeRecorder({ makeSocket: whatsappFactory(authDir, log), store, hosted: db.hosted, log, recovery: savedWhatsAppLink(authDir) });
   const handler = gatewayHandler({ recorder, log, mode: mode === 'api'
     ? { kind: 'api', token: process.env.GATEWAY_ADMIN_TOKEN }
     : {

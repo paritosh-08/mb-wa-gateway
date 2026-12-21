@@ -7,14 +7,14 @@ import { makeRecorder } from '../src/recorder.ts';
 import type { Socket, SocketFactory } from '../src/recorder.ts';
 import type { DisconnectKind } from '../src/control.ts';
 import { classifyDisconnect, savedWhatsAppLink } from '../src/whatsapp.ts';
-import { runtimeConfig } from '../src/config.ts';
+import { gatewayHandler } from '../src/gateway-api.ts';
 import { makeStore } from '../src/store.ts';
 import type { SavedLink } from '../src/recovery.ts';
 
 const message = (id: string) => ({ key: { id, remoteJid: '15550123456@s.whatsapp.net', fromMe: false }, message: { conversation: 'synthetic message' }, messageTimestamp: 1800000000 });
 const resume = { mode: 'resume', cloudCapture: true };
 
-function fixture({ automatic = true, saved = 'saved' as SavedLink } = {}) {
+function fixture({ saved = 'saved' as SavedLink } = {}) {
   const attempts: Array<{ emit: (name: string, event: unknown) => void; connect: number; closed: number; flushed: number; logout: number }> = [];
   const messages = new Map<string, unknown>();
   const logs: string[] = [];
@@ -64,10 +64,11 @@ function fixture({ automatic = true, saved = 'saved' as SavedLink } = {}) {
     }
     return new Response('[]');
   } });
-  const recorder = makeRecorder({ makeSocket: factory, store, hosted: true, now: () => time, log: msg => logs.push(msg), recovery: {
-    automatic, delay, savedLink: async () => saved, revoked: async () => saved === 'blocked',
+  const startRecorder = () => makeRecorder({ makeSocket: factory, store, hosted: true, now: () => time, log: msg => logs.push(msg), recovery: {
+    delay, savedLink: async () => saved, revoked: async () => saved === 'blocked',
     blockRevoked: async () => { saved = 'blocked'; },
   } });
+  const recorder = startRecorder();
   function socket(index: number) {
     const current = attempts[index];
     if (!current) throw new Error(`Missing fake socket ${index}`);
@@ -80,16 +81,16 @@ function fixture({ automatic = true, saved = 'saved' as SavedLink } = {}) {
     if (!item) throw new Error(`Missing retry delay ${index}`);
     item.release(); await tick();
   }
-  return { recorder, socket, open, close, attempts, waits, release, logs, messages, setTime: (value: number) => { time = value; }, pairingCalls: () => pairingCalls, cleared: () => cleared, saved: () => saved, setRegistered: (value: boolean) => { registered = value; } };
+  return { recorder, startRecorder, socket, open, close, attempts, waits, release, logs, messages, setTime: (value: number) => { time = value; }, pairingCalls: () => pairingCalls, cleared: () => cleared, saved: () => saved, setRegistered: (value: boolean) => { registered = value; } };
 }
 
-test('boot recovery is opt-in, never pairs, and requires a saved link', async () => {
-  for (const options of [{ automatic: false }, { saved: 'absent' as const }, { saved: 'blocked' as const }]) {
-    const f = fixture(options);
+test('boot recovery never pairs and requires a saved link', async () => {
+  for (const saved of ['absent', 'blocked'] as const) {
+    const f = fixture({ saved });
     await f.recorder.resumeOnStartup();
     expect(f.attempts).toHaveLength(0);
     expect(f.pairingCalls()).toBe(0);
-    expect(f.recorder.status().disconnectReason).toBe(options.saved === 'blocked' ? 'recovery_blocked' : null);
+    expect(f.recorder.status().disconnectReason).toBe(saved === 'blocked' ? 'recovery_blocked' : null);
     await f.recorder.close();
   }
   const f = fixture();
@@ -153,9 +154,8 @@ test('revoked saved links are blocked without retries or clearing the auth file'
   await f.recorder.close();
 });
 
-test('turning auto reconnect off does not let a manual link reuse revoked credentials', async () => {
-  const f = fixture({ automatic: false, saved: 'blocked' });
-  await f.recorder.resumeOnStartup();
+test('a manual link cannot reuse revoked credentials before startup recovery', async () => {
+  const f = fixture({ saved: 'blocked' });
   await expect(f.recorder.link(resume)).rejects.toMatchObject({ reason: 'revoked_link' });
   expect(f.recorder.status().disconnectReason).toBe('recovery_blocked');
   expect(f.attempts).toHaveLength(0);
@@ -222,10 +222,33 @@ test('the saved-link probe only reads existing credentials; revocation survives 
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test('the API-only opt-in is explicit and defaults off', () => {
-  expect(runtimeConfig({}).autoReconnect).toBe(false);
-  expect(runtimeConfig({ GATEWAY_AUTO_RECONNECT: 'true' }).autoReconnect).toBe(false);
-  expect(runtimeConfig({ GATEWAY_MODE: 'api' }).autoReconnect).toBe(false);
-  expect(runtimeConfig({ GATEWAY_MODE: 'api', GATEWAY_AUTO_RECONNECT: 'true' }).autoReconnect).toBe(true);
-  expect(() => runtimeConfig({ GATEWAY_AUTO_RECONNECT: 'yes' })).toThrow();
+test('stopping preserves the link but authenticated unlink prevents startup reconnect', async () => {
+  const f = fixture();
+  await f.recorder.resumeOnStartup(); f.open(0);
+  await f.recorder.close();
+  expect(f.socket(0).logout).toBe(0);
+  expect(f.cleared()).toBe(0);
+
+  const restarted = f.startRecorder();
+  await restarted.resumeOnStartup(); f.open(1);
+  expect(restarted.status().connection).toBe('connected');
+  const token = 'synthetic_gateway_unlink_test_token';
+  const handler = gatewayHandler({ recorder: restarted, mode: { kind: 'api', token } });
+  const unlink = (authorization: string) => handler(new Request('http://127.0.0.1:3000/api/v1/connection/unlink', {
+    method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: '{}',
+  }), 3000);
+  expect((await unlink('Bearer wrong')).status).toBe(401);
+  expect(f.cleared()).toBe(0);
+  expect(restarted.status().connection).toBe('connected');
+  expect((await unlink(`Bearer ${token}`)).status).toBe(200);
+  expect(f.cleared()).toBe(1);
+  expect(f.socket(1).logout).toBe(1);
+  await restarted.close();
+
+  const afterUnlink = f.startRecorder();
+  await afterUnlink.resumeOnStartup();
+  expect(afterUnlink.status().connection).toBe('idle');
+  expect(f.attempts).toHaveLength(2);
+  expect(f.pairingCalls()).toBe(0);
+  await afterUnlink.close();
 });
