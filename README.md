@@ -8,7 +8,9 @@ Install [just](https://just.systems) and Docker with Compose. Run `just` to see 
 
 1. In this directory, copy `.env.example` to `.env` **only if `.env` does not already exist**. Set `ADMIN_PASSWORD` (16+ characters; don't paste it in chat). No Supabase credentials are needed. Local mode ignores any `SUPABASE_URL` and `SUPABASE_SECRET_KEY` in `.env` so it cannot write to your hosted project.
 2. Run `just up` and open `http://127.0.0.1:3100` (or the port you set with `PORT`). Sign in as `admin` with `ADMIN_PASSWORD`. Use a spare test number; linking and reconnecting are manual.
-3. `just down` stops the stack and keeps the database, private media and saved link. Avoid `docker compose down -v` unless you intentionally want to delete all three. The dev volumes start empty and do not import the previous database or existing host `.wa-auth/`.
+3. Run `just down` to stop the stack and keep its data.
+
+To start over, run `just purge` and type `purge` at the prompt. This stops the local Compose stack and permanently deletes its database (messages and labels), private media, and saved WhatsApp link. It does not touch `.env`, host `.wa-auth/` directories, the separate hosted recorder, or hosted Supabase. The next `just up` starts empty and needs a new link. Purging does not revoke the device on your phone. To revoke it, unlink in the admin UI before purging or remove the device from WhatsApp's Linked Devices list afterward.
 
 The local API, PostgREST and database have no published ports. The fixture is not a full Supabase stack and its fixed credentials must never be used in deployment. It applies both repo SQL migrations to new volumes and supports only the database routes and private `wa-media` object operations needed here. To inspect local rows: `docker compose exec db psql -U postgres -d wa_dev`. Don't run two recorders against the same WhatsApp link.
 
