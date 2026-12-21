@@ -17,12 +17,12 @@ export function databaseConfig(env: NodeJS.ProcessEnv) {
 }
 
 const tcpPort = z.coerce.number().int().min(1).max(65_535);
-const runtimeEnv = z.object({ BIND_HOST: z.string().default('127.0.0.1'), WA_AUTH_DIR: z.string().default('.wa-auth'), GATEWAY_MODE: z.enum(['local', 'api']).default('local') });
+const runtimeEnv = z.object({ BIND_HOST: z.string().default('127.0.0.1'), WA_AUTH_DIR: z.string().default('.wa-auth'), GATEWAY_MODE: z.enum(['local', 'api']).default('local'), GATEWAY_AUTO_RECONNECT: z.enum(['true', 'false']).default('false') });
 export function runtimeConfig(env: NodeJS.ProcessEnv) {
   const port = tcpPort.safeParse(env.PORT ?? 3000);
   if (!port.success) throw new Error('Set PORT to a TCP port between 1 and 65535.');
   const advertisedPort = tcpPort.safeParse(env.ADMIN_HTTP_PORT ?? port.data);
   if (!advertisedPort.success) throw new Error('Invalid admin port.');
-  const { BIND_HOST: host, WA_AUTH_DIR: authDir, GATEWAY_MODE: mode } = runtimeEnv.parse(env);
-  return { port: port.data, advertisedPort: advertisedPort.data, host, authDir, mode };
+  const { BIND_HOST: host, WA_AUTH_DIR: authDir, GATEWAY_MODE: mode, GATEWAY_AUTO_RECONNECT: autoReconnect } = runtimeEnv.parse(env);
+  return { port: port.data, advertisedPort: advertisedPort.data, host, authDir, mode, autoReconnect: mode === 'api' && autoReconnect === 'true' };
 }

@@ -33,7 +33,7 @@ function fakeWhatsApp({ registered = false, listGroups = async () => ({}), group
       listGroups,
       groupMetadata,
       isOnDemand: event => Boolean(event.peerDataRequestSessionId),
-      isRestart: update => update.restart === true,
+      classifyDisconnect: update => update.restart === true ? 'restart_required' : update.kind ?? 'unknown',
     };
     sockets.push(socket);
     return socket;

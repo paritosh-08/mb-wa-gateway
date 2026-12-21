@@ -18,7 +18,7 @@ async function fixture({ download, upload, mark, lookup } = {}) {
   const downloads = [];
   const socket = {
     on: events.on.bind(events), connect: async () => {}, close: async () => {}, flushAuth: async () => {}, registered: () => true,
-    isOnDemand: () => false, isRestart: () => false, groupMetadata: async () => null,
+    isOnDemand: () => false, classifyDisconnect: () => 'unknown', groupMetadata: async () => null,
     async downloadMedia(packet, signal) {
       assert.ok(rows.has(packet.key.id), 'download follows the backing insert');
       downloads.push(packet);

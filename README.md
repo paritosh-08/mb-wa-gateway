@@ -47,7 +47,7 @@ Before you link for hosted storage, confirm you're authorized to store the numbe
 
 ## API-only mode
 
-The local test page calls the same [gateway API](docs/gateway-api.md) as a future PromptQL HTTP integration. Use the Docker target `gateway-api` for API-only mode; it exposes no browser page. Both modes link with a phone pairing code. Nothing about `just up` or `just up-hosted` switches those local commands to API-only mode.
+The local test page calls the same [gateway API](docs/gateway-api.md) as a future PromptQL HTTP integration. Use the Docker target `gateway-api` for API-only mode; it exposes no browser page. Both modes link with a phone pairing code. API-only deployments can opt into [saved-link recovery](docs/gateway-api.md#optional-saved-link-recovery); it is off by default. `just up` and `just up-hosted` still use the local browser recorder with manual reconnect.
 
 ## Tests
 

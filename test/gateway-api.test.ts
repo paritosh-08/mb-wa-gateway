@@ -20,7 +20,7 @@ const codeLink = { mode: 'code', phone: '15550123456', cloudCapture: true };
 function fixture() {
   const operations: Array<[string, unknown]> = [];
   const status: ReturnType<Recorder['status']> = {
-    connection: 'pairing', hosted: true, code: testCode,
+    connection: 'pairing', disconnectReason: null, hosted: true, code: testCode,
     historyBatches: 1, writeFailures: 2, groupSyncFailures: 0, dmSyncFailures: 0,
     mediaFailures: 0, mediaSkipped: 0, mediaFailureReasons: {}, lastError: null,
   };

@@ -4,7 +4,7 @@ import type { CaptureRow, DownloadMedia, MediaFailureReason } from './media.ts';
 import { messageBatch, connectionUpdate, entries } from './whatsapp-events.ts';
 import type { MessageBatch, SocketEvent } from './whatsapp-events.ts';
 import { linkConsent, linkInput, olderInput, ControlError } from './control.ts';
-import type { Link, connection } from './control.ts';
+import type { DisconnectKind, DisconnectStatus, Link, connection } from './control.ts';
 import type { z } from 'zod';
 import type { Logger } from './boundary.ts';
 import { StoreError } from './store.ts';
@@ -16,16 +16,24 @@ import { dmMetadata, makeDmSync } from './dms.ts';
 import { getAttachment } from './media.ts';
 import { makeMediaQueue, saveMedia } from './media-queue.ts';
 
+import { recoveryDelay, retryDelay, stableConnectionMs } from './recovery.ts';
+import type { Recovery } from './recovery.ts';
+
 type Active = () => boolean;
 export type Socket = GroupSocket & {
   on: (event: SocketEvent, handler: (event: unknown) => void) => void;
   connect: () => Promise<void>; registered: () => boolean; close: () => Promise<void>;
   logout: () => Promise<void>; requestCode: (phone: string) => Promise<string>; flushAuth: () => Promise<void>;
   fetchHistory: (count: number, key: { id: string; remoteJid: string; fromMe?: boolean }, timestamp: number) => Promise<unknown>;
-  downloadMedia: DownloadMedia; isOnDemand: (event: MessageBatch) => boolean; isRestart: (update: unknown) => boolean;
+  downloadMedia: DownloadMedia; isOnDemand: (event: MessageBatch) => boolean; classifyDisconnect: (update: unknown) => DisconnectKind;
 };
 export type SocketFactory = (() => Promise<Socket>) & { clearAuth: () => Promise<void> };
-type Session = { restarts: number; socket?: Socket; mediaController?: AbortController; starting?: Promise<void>; sync?: SessionSync };
+type Session = {
+  restarts: number; retries: number; socket?: Socket; mediaController?: AbortController;
+  cancelled: AbortController; starting?: Promise<void>; sync?: SessionSync;
+};
+const newSession = (): Session => ({ restarts: 0, retries: 0, cancelled: new AbortController() });
+type AttachMode = Link | { mode: 'restart' | 'retry' };
 type SessionSync = { groups: ReturnType<typeof makeGroupSync>; dms: ReturnType<typeof makeDmSync> };
 type Channel = { generation: number; controller: AbortController; active: Active };
 type Relay = (input: { event: MessageBatch; stored: true; storedRows: CaptureRow[]; active: Active }) => Promise<unknown>;
@@ -35,14 +43,14 @@ type Status = {
   connection: z.infer<typeof connection>; pairingCode: { value: string; issuedAt: number } | null; historyBatches: number;
   writeFailures: number; groupSyncFailures: number; dmSyncFailures: number; mediaFailures: number;
   mediaSkipped: number; mediaFailureReasons: Partial<Record<MediaFailureReason, number>>;
-  lastError: string | null; relayFailures?: number;
+  disconnectReason: DisconnectStatus | null; lastError: string | null; relayFailures?: number;
 };
 const newStatus = (connection: Status['connection']): Status => ({
-  connection, pairingCode: null, historyBatches: 0, writeFailures: 0, groupSyncFailures: 0,
+  connection, disconnectReason: null, pairingCode: null, historyBatches: 0, writeFailures: 0, groupSyncFailures: 0,
   dmSyncFailures: 0, mediaFailures: 0, mediaSkipped: 0, mediaFailureReasons: {}, lastError: null,
 });
 
-export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false, relay, now = Date.now }: { makeSocket: SocketFactory; store: Store; log?: Logger; hosted?: boolean; relay?: Relay; now?: () => number }) {
+export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false, relay, recovery, now = Date.now }: { makeSocket: SocketFactory; store: Store; log?: Logger; hosted?: boolean; relay?: Relay; recovery?: Recovery; now?: () => number }) {
   let current: Session | undefined;
   let state = newStatus('idle');
   let writes = Promise.resolve(false);
@@ -53,6 +61,8 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
   let relayWork = Promise.resolve();
   let queuedRelayBatches = 0;
   let requestingHistory = false;
+  let closed = false;
+  let revocationBlocked = false;
 
   function queueRelay(relay: Relay, session: Session, socket: Socket, event: MessageBatch, rows: CaptureRow[], insertedRows: Promise<MessageRef[] | undefined>, status: Status) {
     if (queuedRelayBatches >= 16) {
@@ -123,17 +133,83 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
     }), written);
   }
 
-  async function attach(session: Session, link: Link | { mode: 'restart' }): Promise<void> {
+  function setFailure(status: Status, reason: DisconnectStatus, message: string, connection: Status['connection'] = 'disconnected') {
+    status.connection = connection;
+    status.disconnectReason = reason;
+    status.lastError = message;
+    log(`WhatsApp connection: ${reason}.`);
+  }
+
+  function endSocket(session: Session, socket: Socket) {
+    session.socket = undefined; // Fence duplicate closes and stale callbacks immediately.
+    session.mediaController?.abort();
+    return closeSocket(socket).catch(() => log('Could not close WhatsApp session cleanly.'));
+  }
+
+  function disconnect(session: Session, socket: Socket, status: Status, kind: DisconnectKind, mode: AttachMode['mode'], openedAt: number | undefined) {
+    if (current !== session || session.socket !== socket) return;
+    status.pairingCode = null;
+    const registered = socket.registered();
+    const finished = endSocket(session, socket);
+    if (kind === 'revoked' && registered && recovery) {
+      current = undefined;
+      revocationBlocked = true;
+      setFailure(status, 'revoked', 'WhatsApp unlinked this device. Clear the saved link before pairing again.');
+      const persist = recovery.blockRevoked().catch(() => log('Could not persist the WhatsApp revocation marker. Inspect the session volume before restarting.'));
+      cleanup = Promise.all([finished, persist]).then(() => {});
+      return;
+    }
+    if (kind === 'restart_required' && mode === 'code' && session.restarts++ === 0) {
+      state.connection = 'connecting';
+      session.starting = recoverSocket(session, status, finished, { mode: 'restart' });
+      return;
+    }
+    if (recovery?.automatic && registered && (openedAt !== undefined || mode !== 'code') && (kind === 'transient' || kind === 'restart_required')) {
+      if (openedAt !== undefined && now() - openedAt >= stableConnectionMs) session.retries = 0;
+      const ms = retryDelay(session.retries++);
+      if (ms !== undefined) {
+        setFailure(status, kind, 'Recovering the saved WhatsApp connection.', 'connecting');
+        session.starting = recoverSocket(session, status, finished, { mode: 'retry' }, ms);
+        return;
+      }
+      current = undefined;
+      cleanup = finished;
+      setFailure(status, 'retry_exhausted', 'Automatic reconnection stopped. Check the saved link and reconnect manually.');
+      return;
+    }
+    current = undefined;
+    cleanup = finished;
+    const message = kind === 'replaced' ? 'This WhatsApp link is in use elsewhere. Stop the other recorder before reconnecting.'
+      : kind === 'revoked' ? 'WhatsApp rejected this link. Check Linked Devices before pairing again.'
+      : 'Connection closed. Check the saved link before reconnecting.';
+    setFailure(status, kind, message);
+  }
+
+  async function recoverSocket(session: Session, status: Status, finished: Promise<void>, link: AttachMode, ms?: number) {
+    try {
+      await finished;
+      if (current !== session) return;
+      if (ms !== undefined) await (recovery?.delay ?? recoveryDelay)(ms, session.cancelled.signal);
+      if (current === session) await attach(session, link);
+    } catch {
+      if (current !== session) return;
+      current = undefined;
+      session.mediaController?.abort();
+      const socket = session.socket;
+      if (socket) cleanup = endSocket(session, socket);
+      setFailure(status, 'resume_failed', 'Could not resume the saved link. Check the session volume and reconnect manually.', 'error');
+    }
+  }
+
+  async function attach(session: Session, link: AttachMode): Promise<void> {
     const { mode } = link;
     const socket = await makeSocket();
     if (current !== session) { await socket.close(); return; }
     session.socket = socket;
-    if (mode === 'resume' && !socket.registered()) {
-      await socket.close();
+    if ((mode === 'resume' || mode === 'retry') && !socket.registered()) {
       throw new ControlError('no_saved_link', 'No saved link. Start pairing with a phone number.');
     }
-    if (mode !== 'resume' && mode !== 'restart' && socket.registered()) {
-      await socket.close();
+    if (mode === 'code' && socket.registered()) {
       throw new ControlError('saved_link', 'A saved link exists. Reconnect it or unlink it first.');
     }
     const status = state;
@@ -166,37 +242,21 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
     for (const event of ['contacts.upsert', 'contacts.update'] as const) listen(event, entries, contacts => dms.observe(dmMetadata({ contacts })));
     socket.on('lid-mapping.update', mapping => { if (active()) dms.observe(dmMetadata({ mappings: [mapping] })); });
     let codeRequested = false;
+    let openedAt: number | undefined;
     socket.on('connection.update', raw => {
       if (session.socket !== socket || current !== session) return;
       const parsed = connectionUpdate.safeParse(raw);
       if (!parsed.success) return invalidEvent();
       const update = parsed.data;
       if (update.connection === 'open') {
+        openedAt ??= now();
         state.connection = 'connected';
+        state.disconnectReason = null;
         state.pairingCode = null;
         state.lastError = null;
         groups.initial();
       } else if (update.connection === 'close') {
-        controller.abort();
-        state.pairingCode = null;
-        if (socket.isRestart(raw) && session.restarts++ === 0) {
-          state.connection = 'connecting';
-          session.starting = closeSocket(socket).then(() => {
-            if (current === session) return attach(session, { mode: 'restart' });
-            return undefined;
-          }).catch(() => {
-            if (current === session) {
-              current = undefined;
-              state.connection = 'error';
-              state.lastError = 'Could not resume after pairing. Try Reconnect saved link.';
-            }
-          });
-        } else {
-          current = undefined;
-          cleanup = closeSocket(socket).catch(() => log('Could not close WhatsApp session cleanly.'));
-          state.connection = 'disconnected';
-          state.lastError = 'Connection closed. Reconnect the saved link, or pair again if it was removed.';
-        }
+        disconnect(session, socket, status, socket.classifyDisconnect(raw), mode, openedAt);
       }
       // Baileys signals a fresh pairing challenge in this field. Only use it
       // to time the code request; never store or expose the QR payload.
@@ -209,17 +269,10 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
         if (active()) state.lastError = 'No pairing code returned. Stop this attempt and try pairing again.';
       });
     });
-    // Do not connect until listeners are attached, and never on server startup.
-    // Baileys resolves connect() only after login. Return immediately so callers can poll for the code.
-    Promise.resolve().then(() => current === session ? socket.connect() : undefined).catch(() => {
-      // A connection.update close handles the normal failure and pairing restart.
-      if (current !== session || session.socket !== socket || session.restarts > 0 && mode !== 'restart') return;
-      controller.abort();
-      current = undefined;
-      cleanup = closeSocket(socket).catch(() => log('Could not close WhatsApp session cleanly.'));
-      state.connection = 'error';
-      state.pairingCode = null;
-      state.lastError = 'Could not connect. Reconnect the saved link or stop and pair again.';
+    // Baileys resolves connect() after login. Don't block the pairing API.
+    Promise.resolve().then(() => current === session && session.socket === socket ? socket.connect() : undefined).catch(error => {
+      // A close event normally already detached this socket.
+      disconnect(session, socket, status, socket.classifyDisconnect({ lastDisconnect: { error } }), mode, openedAt);
     });
   }
 
@@ -235,29 +288,74 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
       const code = pairingCode && now() - pairingCode.issuedAt < PAIRING_DISPLAY_MS ? pairingCode.value : null;
       return { ...status, code, mediaFailureReasons: { ...state.mediaFailureReasons }, hosted };
     },
+    async resumeOnStartup() {
+      if (!recovery?.automatic || current || transition || closed) return;
+      const session = newSession();
+      current = session;
+      transition = true;
+      const start = async () => {
+        try {
+          const saved = await recovery.savedLink();
+          if (current !== session) return;
+          if (saved !== 'saved') {
+            current = undefined;
+            if (saved === 'blocked') {
+              revocationBlocked = true;
+              setFailure(state, 'recovery_blocked', 'The saved link was revoked. Clear it before pairing again.');
+            }
+            return;
+          }
+          state = newStatus('connecting');
+          await recoverSocket(session, state, Promise.resolve(), { mode: 'retry' });
+        } catch {
+          if (current !== session) return;
+          current = undefined;
+          setFailure(state, 'saved_link_unreadable', 'The saved link could not be read. Check the session volume.', 'error');
+        } finally {
+          transition = false;
+        }
+      };
+      session.starting = start();
+      await session.starting;
+    },
     async link(input: unknown) {
       const fields = linkConsent.safeParse(input);
       const confirmed = fields.success && (hosted ? fields.data.cloudCapture === true : fields.data.testOnly === true);
       if (!confirmed) throw new ControlError('link_confirmation', hosted ? 'Confirm this capture of new and available past DMs and group messages to your Supabase project is authorized and choose a method.' : 'Confirm this is a spare test number and choose a linking method.');
       const link = linkInput.safeParse(input);
       if (!link.success) throw new ControlError('phone', 'Enter an international phone number with country code and digits only.');
-      if (current || transition) throw new ControlError('link_active', 'A link or link attempt is already active.');
-      const session: Session = { restarts: 0 };
+      if (current || transition || closed) throw new ControlError('link_active', 'A link or link attempt is already active.');
+      if (revocationBlocked) throw new ControlError('revoked_link', 'The saved link was revoked. Unlink it before pairing again.');
+      const session = newSession();
       current = session;
       state = newStatus('connecting');
       transition = true;
-      try {
-        await cleanup;
-        await attach(session, link.data);
-      } catch (error) {
-        current = undefined;
-        session.mediaController?.abort();
-        state.connection = 'error';
-        await closeSocket(session.socket).catch(() => log('Could not close WhatsApp session cleanly.'));
-        throw error;
-      } finally {
-        transition = false;
-      }
+      const start = async () => {
+        try {
+          await cleanup;
+          if (current !== session) return;
+          const revoked = await recovery?.revoked();
+          if (current !== session) return;
+          if (revoked) {
+            revocationBlocked = true;
+            setFailure(state, 'recovery_blocked', 'The saved link was revoked. Clear it before pairing again.');
+            throw new ControlError('revoked_link', 'The saved link was revoked. Unlink it before pairing again.');
+          }
+          await attach(session, link.data);
+        } catch (error) {
+          if (current === session) {
+            current = undefined;
+            if (!revocationBlocked) state.connection = 'error';
+          }
+          const socket = session.socket;
+          if (socket) await endSocket(session, socket);
+          throw error;
+        } finally {
+          transition = false;
+        }
+      };
+      session.starting = start();
+      await session.starting;
     },
     async unlink() {
       if (transition) throw new ControlError('transition', 'Wait for the current link operation.');
@@ -265,9 +363,11 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
       const previous = current;
       current = undefined;
       previous?.mediaController?.abort();
+      previous?.cancelled.abort();
       state.connection = 'idle';
       state.pairingCode = null;
       state.lastError = null;
+      state.disconnectReason = null;
       try {
         await cleanup;
         await previous?.starting;
@@ -278,7 +378,10 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
           state.lastError = 'If the device still appears on the phone, remove it in Linked Devices.';
         }
         try { await closeSocket(previous?.socket); }
-        finally { await makeSocket.clearAuth(); }
+        finally {
+          await makeSocket.clearAuth();
+          revocationBlocked = false;
+        }
       } finally {
         transition = false;
       }
@@ -288,24 +391,27 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
       if (!parsed.success) throw new ControlError('chat_id', 'Enter one DM or group chat ID from your test rows.');
       const { chatId } = parsed.data;
       const session = current;
-      if (!session?.socket || state.connection !== 'connected') throw new ControlError('not_connected', 'Link a test device first.');
+      const socket = session?.socket;
+      if (!socket || state.connection !== 'connected') throw new ControlError('not_connected', 'Link a test device first.');
       if (requestingHistory) throw new ControlError('history_pending', 'An older-history request is already in progress.');
       requestingHistory = true;
       try {
         const anchor = await store.oldest(chatId);
         if (!anchor) throw new ControlError('no_anchor', 'No text anchor for that chat. Wait for initial sync or send a test message.');
-        if (session !== current || state.connection !== 'connected') throw new ControlError('link_changed', 'The link changed; try again.');
-        await session.socket.fetchHistory(50, { id: anchor.message_id, remoteJid: chatId, fromMe: anchor.from_me }, Date.parse(anchor.sent_at));
+        if (session !== current || socket !== session?.socket || state.connection !== 'connected') throw new ControlError('link_changed', 'The link changed; try again.');
+        await socket.fetchHistory(50, { id: anchor.message_id, remoteJid: chatId, fromMe: anchor.from_me }, Date.parse(anchor.sent_at));
       } finally {
         requestingHistory = false;
       }
     },
     async close() {
+      closed = true;
       const previous = current;
       current = undefined;
       previous?.mediaController?.abort();
+      previous?.cancelled.abort();
       await cleanup;
-      await previous?.starting;
+      await previous?.starting?.catch(() => {});
       await closeSocket(previous?.socket);
       await Promise.all([writes, media.drain(), relayWork, previous?.sync?.groups.drain(), previous?.sync?.dms.drain()]);
     },
