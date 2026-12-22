@@ -233,7 +233,7 @@ test('stopping preserves the link but authenticated unlink prevents startup reco
   await restarted.resumeOnStartup(); f.open(1);
   expect(restarted.status().connection).toBe('connected');
   const token = 'synthetic_gateway_unlink_test_token';
-  const handler = gatewayHandler({ recorder: restarted, token });
+  const handler = gatewayHandler({ recorder: restarted, token, storageWritable: async () => true });
   const unlink = (authorization: string) => handler(new Request('http://127.0.0.1:3000/api/v1/connection/unlink', {
     method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: '{}',
   }), 3000);

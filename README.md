@@ -32,7 +32,7 @@ After you [apply the schema](#apply-the-gateway-schema-once), run the recorder o
 just up-hosted
 ```
 
-This starts no local database, PostgREST, or storage fixture. Stop the local stack first if both modes use the same port. The separate Compose project keeps the linked-device session separate from local test mode. Open the same loopback admin URL (default `http://127.0.0.1:3100`) and enter the `API_ACCESS_TOKEN` configured for that recorder. `--wait` confirms that admin is reachable, not that Supabase credentials or schema work. Stop with `just down-hosted` to retain the session.
+This starts no local database, PostgREST, or storage fixture. Stop the local stack first if both modes use the same port. The separate Compose project keeps the linked-device session separate from local test mode. Open the same loopback admin URL (default `http://127.0.0.1:3100`) and enter the `API_ACCESS_TOKEN` configured for that recorder. `--wait` confirms that admin is reachable and its link storage is writable, not that Supabase credentials or schema work. Stop with `just down-hosted` to retain the session.
 
 ### Apply the gateway schema once
 

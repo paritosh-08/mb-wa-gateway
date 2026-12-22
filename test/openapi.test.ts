@@ -41,14 +41,14 @@ const relay: RelayRegistrationControl = {
   async disable() { return true; },
 };
 
-function handlerFor({ relayOn = false, page = false } = {}) {
+function handlerFor({ relayOn = false, page = false, writable = true } = {}) {
   const recorder: Parameters<typeof gatewayHandler>[0]['recorder'] = {
     status: () => ({ connection: 'pairing', disconnectReason: null, hosted: true, code: 'TEST1234', historyBatches: 1,
       writeFailures: 0, groupSyncFailures: 0, dmSyncFailures: 0, mediaFailures: 0, mediaSkipped: 0, mediaFailureReasons: {}, lastError: null }),
     async link() {}, async older() {}, async unlink() {}, relayLink: () => () => true,
   };
   const adminPage = page ? { advertisedPort: 3100, html: new TextEncoder().encode('page') } : undefined;
-  const handle = gatewayHandler({ recorder, token, adminPage, relay: relayOn ? relay : undefined });
+  const handle = gatewayHandler({ recorder, token, storageWritable: async () => writable, adminPage, relay: relayOn ? relay : undefined });
   const call = (method: string, path: string, body?: unknown, extra: Record<string, string> = { authorization: `Bearer ${token}`, origin }) =>
     handle(new Request(origin + path, { method, headers: { host: '127.0.0.1:3000', 'content-type': 'application/json', ...extra },
       body: body === undefined ? undefined : JSON.stringify(body) }), 3000);
@@ -87,7 +87,7 @@ test('every documented operation is served, accepts its documented body and answ
   }
 });
 
-test('only liveness is documented and served without authentication', async () => {
+test('only health is documented and served without authentication', async () => {
   const { call, read } = handlerFor({ relayOn: true });
   const document = await read();
   expect(document.security).toEqual([{ bearerAuth: [] }]);
@@ -123,6 +123,14 @@ test('a typed failure uses a status and reason documented for its route', async 
     const schema = paths[path]?.post?.responses[status]?.content['application/json'].schema;
     expect(compile(schema!).safeParse(await response.json()).success).toBe(true);
   }
+});
+
+test('the health failure is documented', async () => {
+  const { call, read } = handlerFor({ writable: false });
+  const response = await call('GET', '/health', undefined, {});
+  expect(response.status).toBe(503);
+  const schema = (await read()).paths['/health']?.get?.responses[503]?.content['application/json'].schema;
+  expect(compile(schema!).safeParse(await response.json()).success).toBe(true);
 });
 
 test('requests document rejection of unknown fields; responses leave room for new ones', async () => {

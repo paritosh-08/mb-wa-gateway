@@ -1,6 +1,6 @@
 # WhatsApp DM relay
 
-The gateway records messages as before. It relays only DMs explicitly enabled through the authenticated management API. Each enabled DM maps to one existing private, roomless PromptQL bot and one dedicated PromptQL service account. There is no chat command, consent file, shared relay PAT, or archive grant in this flow.
+The gateway records messages as before. It relays only DMs explicitly enabled through the authenticated management API. Each enabled DM maps to one existing private PromptQL bot and one dedicated PromptQL service account. The bot can be in a private room, usually the same one as the install. Everyone in that room can read the relayed messages. There is no chat command, consent file, shared relay PAT, or archive grant in this flow.
 
 ## Set up the gateway once
 
@@ -13,16 +13,16 @@ Relay tables are separate from the archive. They are not exposed through PostgRE
 | Setting | Value |
 | --- | --- |
 | `SUPABASE_URL` and `SUPABASE_SECRET_KEY` | Use the recorder's existing Supabase backend config. Keep the backend key server-side. No extra relay disk or database is required. |
-| `RELAY_DATA_ENCRYPTION_KEY` | Separate 32-byte encryption key encoded as 64 hex characters, for example generated with `openssl rand -hex 32`. Store it as a deployment secret, separate from `API_ACCESS_TOKEN` and the Supabase key. Keep and back it up outside the database; restored credentials need the same key. |
-| `RELAY_MCP_URL` | Copy the project's MCP endpoint exactly as its setup page shows it, including any query parameters. The gateway accepts any URL and sends the service account PATs to it, so make sure it is the right one. Set this in the deployment environment; there is no URL management API. |
+| `RELAY_DATA_ENCRYPTION_KEY` | Separate 32-byte encryption key encoded as 64 hex characters, for example generated with `openssl rand -hex 32`. Generate it in the install bot's VM and keep it there with the [other secrets](../promptql/bot.md#secrets), separate from `API_ACCESS_TOKEN` and the Supabase key. Keep and back it up outside the database; restored credentials need the same key. |
+| `RELAY_MCP_URL` | The MCP endpoint shown on the project's MCP setup page, at `<project URL>/mcp`. The install bot gives the user a link to that page, and the user copies the endpoint exactly, including any query parameters. The gateway accepts any URL and sends the service account PATs to it, so make sure it is the right one. Set this in the deployment environment; there is no URL management API. |
 
 Each stored PAT is bound to the MCP URL on which it was verified. The gateway refuses to start relay with a different URL while registrations exist. To change projects, first use the original URL to disable all relay registrations, revoke their old PATs, then redeploy with the new URL and register each DM again.
 
 ## Enable or manage one DM
 
-1. In PromptQL, create a service account for this DM and mint a PAT with only the `mcp` scope. Add that service account to the intended existing private, roomless bot. Do not grant it access to unrelated data or other relay bots.
-2. Use the management API over trusted HTTPS with `Authorization: Bearer <API_ACCESS_TOKEN>` and `Content-Type: application/json` for POST requests. Supply the service account ID and its PAT from your secret store. Do not paste a PAT into chat, store it in the repository, use it as the management bearer, or put it in a URL.
-3. Use [the gateway API reference](gateway-api.md#dm-relay-controls) to enable the DM by phone number. The gateway checks whether the PAT can read the bot through MCP, but cannot see the PAT owner, exact scope, or bot visibility. Verify those in PromptQL before enabling. Reserve the bot for this DM: do not post into it from other surfaces, schedule runs, share it, or move it to a room while relay is enabled.
+1. In PromptQL, create a service account for this DM and mint a PAT with only the `mcp` scope. Add that service account to the private bot for this DM. Do not grant it access to unrelated data or other relay bots.
+2. Use the management API over trusted HTTPS with `Authorization: Bearer <API_ACCESS_TOKEN>` and `Content-Type: application/json` for POST requests. Supply the service account ID and its PAT. The user enters the PAT in the install bot's [secrets app](../promptql/bot.md#secrets), and the bot keeps it in its VM. Do not paste a PAT into chat, store it in the repository, use it as the management bearer, or put it in a URL.
+3. Use [the gateway API reference](gateway-api.md#dm-relay-controls) to enable the DM by phone number. The gateway checks whether the PAT can read the bot through MCP, but cannot see the PAT owner, exact scope, or bot visibility. The bot checks those in PromptQL before enabling. Reserve the bot for this DM: do not post into it from other surfaces, schedule runs in it, or move it to a public room while relay is enabled.
 
 Use the same reference to list registrations, rotate a PAT for the same service account, or disable a DM. After rotating or disabling, revoke the old PAT in PromptQL. To reassign a DM, disable it first, then enable it with the new bot and service account. Reassignment does not replay history.
 
@@ -46,6 +46,6 @@ To restore replies, first review the provider signal and confirm WhatsApp has cl
 
 ## Verify and roll back
 
-Run `bun run typecheck` and `bun run test` after `bun install --frozen-lockfile`. Run `sh docker/check-relay-db.sh` to verify the relay migration and database operations against disposable Postgres and PostgREST containers. Neither check contacts hosted Supabase, PromptQL, or WhatsApp. Before enabling in a deployment, run a separately approved spare-DM smoke test to confirm the deployed endpoints and the scoped credential. Verify an answer, a cited artifact and disable. Then test two interleaved DMs.
+Run `bun run typecheck` and `bun run test` after `bun install --frozen-lockfile`. Run `sh docker/check-relay-db.sh` to verify the relay migration and database operations against disposable Postgres and PostgREST containers. Neither check contacts hosted Supabase, PromptQL, or WhatsApp. Before enabling in a deployment, run a smoke test with a spare DM to confirm the deployed endpoints and the scoped credential. Verify an answer, a cited artifact and disable. Then test two interleaved DMs.
 
 To stop one DM, disable it through the management API. To stop all relay while keeping the recorder and linked account, remove both relay environment variables and restart. Disabled registrations need a fresh enable request. If removing deployment settings temporarily, registrations remain in Supabase and resume when the same key returns; disable them first if they should not resume. To retire the relay permanently, disable registrations, revoke their PATs in PromptQL, stop relay, and retire its separate state and key. Existing capture and archive permissions are unchanged.

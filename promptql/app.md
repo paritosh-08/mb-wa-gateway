@@ -15,7 +15,7 @@ Only the owner has access, because messages are read through their personal Supa
 
 **Connect a number**
 
-- The owner enters a number with its country code and confirms that past and new messages will be stored.
+- The owner enters a number with its country code. Say on the same screen that linking stores past and new messages.
 - Show the pairing code to the owner only, with a countdown and the steps to follow on the phone. Codes last at most 60 seconds. Hide the code once it expires or the number connects.
 - Show the connection state in plain words. Offer to reconnect a saved link. If the link was revoked, explain that it must be unlinked and paired again.
 
@@ -31,16 +31,20 @@ Only the owner has access, because messages are read through their personal Supa
 - Show recording health. Gateway failure counts cover only the time since it last started.
 - Let the owner unlink after confirming. Explain that recording stops, stored messages stay, and linking again needs a new code.
 
+**Show secrets (optional)**
+
+- The [secrets app](bot.md#secrets) can be a page here, for the owner only.
+
 Include loading, empty and error states, and make it work well on a phone. Leave out sending messages, relay controls, exports, deleting messages and upgrades.
 
 ## Data sources
 
-- **Gateway:** Use the [management API](../docs/gateway-api.md) for status, pairing, reconnecting, unlinking and history requests. A `202` means that the request started, so follow the status until it finishes. Do not retry these actions automatically.
+- **Gateway:** Use the [management API](../docs/gateway-api.md) for status, pairing, reconnecting, unlinking and history requests. Read the routes and fields from its [OpenAPI document](gateway.md#learn-the-api). A `202` means that the request started, so follow the status until it finishes. Do not retry these actions automatically.
 - **Archive:** The gateway does not serve messages. Read them with read-only SQL through the owner's [Supabase Project](supabase.md#connect-supabase) integration, while the owner is using the app. Fetch attachments from the private `wa-media` bucket with the app's own key. The [migrations](../supabase/migrations) define the tables and bucket. Page through results, to keep responses small. Messages can share a timestamp, so use the message ID as a second sort key.
 
 ## Safety rules
 
-- Keep the gateway token, Supabase key and storage paths on the server. The browser gets only the data it displays.
+- Keep the gateway token, Supabase key and storage paths on the server. The browser gets only the data it displays. The only exception is a secret the owner chooses to show on the secrets page.
 - Allow only the archive reads the app needs. The integration and the app's key can both write, so do not offer a general query or proxy route.
 - Look up an attachment from its message. Never accept a storage path from the browser.
 - Build queries safely. Never insert browser input into SQL as raw text.
@@ -55,7 +59,7 @@ Test with made-up data, not real chats:
 1. People without access are refused on every data and action route.
 2. Paging returns every message once, including messages with the same time.
 3. A message containing HTML appears as plain text.
-4. Secrets and private data do not appear in page source, logs or previews.
+4. Private data, and secrets the owner has not chosen to show, do not appear in page source, logs or previews.
 5. The app recovers after a restart.
 6. The owner can open it and see the real connection state.
 

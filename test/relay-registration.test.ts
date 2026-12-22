@@ -68,7 +68,7 @@ test('the authenticated relay API checks scoped bot access over MCP, persists en
   const request = (path: string, body?: unknown, token = authorization) => new Request(`${origin}${path}`, {
     method: body === undefined ? 'GET' : 'POST', headers: { Authorization: token, 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const doRequest = (path: string, body?: unknown, token?: string) => gatewayHandler({ recorder, token: adminToken, relay: relay.registrations })(request(path, body, token), 3100);
+  const doRequest = (path: string, body?: unknown, token?: string) => gatewayHandler({ recorder, token: adminToken, storageWritable: async () => true, relay: relay.registrations })(request(path, body, token), 3100);
   const link = new AbortController();
   try {
     expect((await doRequest(setupPath)).status).toBe(404);
