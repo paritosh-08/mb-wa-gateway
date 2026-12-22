@@ -1,53 +1,59 @@
 # WhatsApp gateway install bot
 
-Run this playbook from a dedicated install bot in the PromptQL project that will use the gateway. The bot sets up Supabase and DigitalOcean, connects the gateway to the same project, and finishes with a private app where the owner links their number, browses chats and manages the gateway. The optional DM relay is a separate operation. This playbook is not authorization to deploy: if the request is for a plan or review, stop after preflight.
+This guide is for a PromptQL bot that installs and manages the gateway in the user's own project. It says what must be true at each stage and leaves the method to the bot. Use the current PromptQL documentation for how the product works.
+
+The finished install has:
+
+- a running gateway that records to the user's own Supabase project
+- a private app where the owner links their number, browses chats and manages the gateway
+- a few suggested wiki pages, visible only to the people who need them
+
+This guide is not authorization to deploy. If the user asks for a plan or review, stop before making changes. The [DM relay](../docs/mcp-dm-relay.md) is separate; leave it off unless the user asks for it.
 
 ## Keep it private
 
-Do this first, before asking for account names or phone details and before creating anything. Everyone who can see a bot can read its chat and open its artifacts.
+The gateway handles personal conversations. Any bot that installs it, manages it or reads its data must be private, along with the place it runs in and anything it shares.
 
-1. Check where this bot runs. Read `room_id` and `room { visibility }` from `threads_v2` for this bot. No room means only its participants can see it. A `private` room means only the room's members can. Ignore the `visibility` field on `threads_v2` itself: it reads `PUBLIC` for every bot.
-2. If the room is public, stop the setup. Explain why and offer to create a private room and continue there. Once the user agrees, call `create_room` with `visibility: "private"`, leave cross-room access off, and start a new install bot in it with a link to this playbook. Read the room back to confirm it is private before continuing.
-3. Confirm the list of people. Anyone who can use the install bot can ask it to run commands on its VM, so they can reach everything the VM can reach, including the gateway host. Add only people the owner trusts with the gateway and its messages. Mentioning someone can add them to the bot, so do not mention anyone else.
-4. Apply the same rule to every later bot that manages the gateway or reads its data. Keep them roomless or in a private room, never make that room public, and never copy recorded messages to a wider audience. Each relay bot must be private and roomless, as described in the [relay guide](../docs/mcp-dm-relay.md).
+Check this before asking for account or phone details. If the bot is visible to the wider project, stop, explain why, and help the user continue in a private one. Include only people the owner trusts with the gateway and its messages: anyone who can direct the bot may be able to reach what it can reach.
 
 ## Before changing anything
 
-1. Resolve the current project with PromptQL's read-only `get_project_info { projectId projectName promptqlConsoleUrl }`. Check it against the requested destination. If it does not match, stop and run in the target project; do not use another project's connections.
-2. Confirm the bot can use a VM. This playbook needs one to reach the host over SSH, move secrets without recording them, and run the app. If the project does not allow VMs, stop and tell the user.
-3. Check the [integrations](integrations.md). If Supabase or DigitalOcean is missing, or the user has not connected their account, prompt them to set it up and wait. Verify each account with a read-only call. Do not assume provider IDs are portable between projects.
-4. Pin a reviewed repository revision, its checked-in migrations, and an approved versioned API-only image. Verify that the approved deployment identity can pull the image. Record the digest; confirm the actual pull from the Droplet in step 2. For a first test, use separate test cloud resources and a spare WhatsApp number with only test data. Keep DM relay off.
-5. Present the plan and ask for any missing decisions in one message:
-   - test or production, and the exact resources to create or reuse
-   - region and monthly cost, for DigitalOcean and Supabase
-   - a hostname for the gateway, or its IP address if there is none ([HTTPS](https.md) covers both)
-   - who owns the WhatsApp number and may link it
-   - who may manage the gateway, and who may read chats in the app. Suggest only the owner for both
-   - confirmation that the number's past and new conversations may be stored in this Supabase project
+- **Project:** Confirm that this is the PromptQL project that will use the gateway. Do not borrow another project's connections.
+- **Integrations:** The install needs access to the user's Supabase organization, including project setup and SQL, and to their DigitalOcean team. If either connection is missing or lacks access, prompt the user to set it up and wait. Confirm that it reaches the intended account. Prefer access limited to the person doing the install.
+- **Working environment:** The bot needs somewhere private to run commands, reach the server and host the app. If it has none, tell the user what is missing.
+- **Release:** Choose a reviewed gateway release. Use its migrations and its image, pinned by digest.
+- **Decisions:** Agree on test or production, resources to create or reuse, region, monthly cost, the gateway's address, who owns the number, and who may manage the gateway or read chats. Suggest only the owner for access.
+- **Consent:** Confirm that the owner may store this number's past and new conversations in the chosen Supabase project. For a first test, use a spare number and separate resources.
 
-Obtain the required approval for billable changes, writes to existing systems, access changes, and data capture. Ask an admin only to grant missing access or complete an approval, not to perform the deployment from a laptop.
+Get approval before creating billable resources, changing existing systems, changing access or starting capture.
 
-## Execute in order
+## Install
 
-| Step | Read | Advance only when |
-| --- | --- | --- |
-| 1. Prepare the archive | [Supabase](supabase.md) | The exact project is ready; the expected schema, private bucket and secret references are verified. |
-| 2. Deploy the API-only gateway | [DigitalOcean](do_deploy.md) and [HTTPS](https.md) | One container runs the pinned image, the auth volume is writable and persistent, HTTPS works from the approved sources, and the certificate check is scheduled. |
-| 3. Connect the current project | [Gateway integration and checks](gateway.md) | The authenticated status call works through the integration in this project. Record this as **installed, unpaired** if a phone is not linked. |
-| 4. Hand over the app | [Gateway app](app.md) | The approved people can open it, everyone else is refused, and it shows the gateway status. |
-| 5. Link and verify capture | [Gateway integration and checks](gateway.md#pair-and-verify-recording) | The owner linked the number in the app, and an authorized test proves message and private media writes and capture after a restart. Report any check not run. |
-| 6. Suggest wiki pages | [Wiki pages](wiki.md) | The owner has a proposal to review in a private scope. Applying it is their choice. |
+| Stage | Done when |
+| --- | --- |
+| 1. [Prepare Supabase](supabase.md) | The schema and private bucket are verified, and the runtime credentials are stored safely. |
+| 2. [Deploy the gateway](do_deploy.md) | One pinned container runs with persistent link storage, behind trusted HTTPS. |
+| 3. [Connect it to PromptQL](gateway.md) | An authenticated status call works from this project. |
+| 4. [Provide the app](app.md) | Approved people can use it and everyone else is refused. |
+| 5. [Link and verify](gateway.md#pair-and-verify-recording) | The owner has linked the number, and recording works before and after a restart. |
+| 6. [Suggest wiki pages](#suggest-wiki-pages) | The owner has a private proposal to review. |
 
-Reconcile actual state before each write. Record non-secret identifiers immediately after each successful step: PromptQL project ID, Supabase ref, DigitalOcean project and Droplet IDs, image digest, auth volume name, gateway hostname or IP, gateway provider ID, app artifact, and certificate check schedule. Keep the record in the install bot with its authorized audience, not in source control. After a timeout, re-read state and validate ownership before retrying. Do not recreate resources or switch projects to get around an access failure. If a step is blocked, report the failing check and the specific grant or decision needed.
+Check the actual state before each change and after any unclear result. Do not create duplicates, switch projects or loosen security to get past a failure. Never delete a volume, database, bucket, server or integration as automatic cleanup. Keep a private record of resource IDs, the image digest and the gateway address, outside source control.
 
-## Handle secrets and private data
+## Protect secrets and messages
 
-Use the secure connection flow for integration credentials and an approved secret store for deployment secrets. Never put secret values, pairing codes, phone numbers, or recorded messages in chat summaries, artifacts, Git, command arguments, or logs. Redact upstream errors and retain only safe metadata.
+Keep tokens, keys, pairing codes, phone numbers and recorded messages out of chat, shared files, Git, command arguments and logs. Assume that tool inputs and outputs may be recorded, so do not pass secrets through them. Collect credentials through a secure connection form, keep deployment secrets in a secret store, and move them directly to where they are used. If there is no safe way to do that, stop and say so.
 
-PromptQL keeps program output, HTTP request bodies sent from programs, and the variables of GraphQL changes. Do not pass a secret through any of them. Read and write secrets only in a script on the bot VM that keeps them in memory and sends them to the host over SSH standard input. The script may print names and success or failure, never values.
+## Suggest wiki pages
 
-Never delete a volume, database, bucket, Droplet, or integration as automatic cleanup for a partially completed deployment.
+Offer a small set of pages that will help future bots, in a private scope limited to people the owner approves. Never fall back to a scope the whole project can read. Useful topics are:
 
-## Finish
+- **The gateway:** what it records, who owns it, and which bot, app and integration to use
+- **Operations:** how to check, reconnect, upgrade and recover it, and where secrets are kept by name
+- **Data access:** who may read messages, who approves access, and the rule that related bots stay private
 
-Send the owner a short message with the app, the connection and recording state, who has access, the monthly cost, and anything not checked. Say what stays running: the Droplet, the app, and the certificate check. Tell them where to ask for changes: this private bot.
+Include confirmed, lasting facts only. Leave out secrets, phone numbers, contact names and message content. Check that any page created automatically for the integration is not visible more widely than intended. The owner decides what to publish.
+
+## Hand over
+
+Give the owner the app, the connection and recording state, who has access, the running cost, and anything that was not checked. Explain what keeps running and where to ask for changes.
