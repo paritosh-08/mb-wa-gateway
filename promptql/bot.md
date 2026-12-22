@@ -39,7 +39,14 @@ Suggested items, not a full list. Add or change items to fit the install:
 - [ ] Gateway connected to PromptQL
 - [ ] App ready, and only the owner can open it
 - [ ] Number linked, and recording works before and after a restart
-- [ ] Wiki pages suggested, covering every [required topic](#suggest-wiki-pages)
+- [ ] Wiki pages suggested. Keep every [required topic](#suggest-wiki-pages) as its own item:
+  - [ ] The gateway
+  - [ ] Supabase schema
+  - [ ] Message annotations
+  - [ ] Attachments
+  - [ ] Gateway integration and its OpenAPI document
+  - [ ] Operations
+  - [ ] Data access
 - [ ] Handover given to the owner
 
 If the user asks for the [DM relay](../docs/mcp-dm-relay.md):
@@ -47,6 +54,7 @@ If the user asks for the [DM relay](../docs/mcp-dm-relay.md):
 - [ ] Relay migration applied and relay settings deployed
 - [ ] For each DM: private bot, service account and its wiki page ready, and the DM enabled
 - [ ] Replies, a cited artifact and disabling tested with a spare DM
+- [ ] DM relay covered in the suggested wiki pages
 
 ## Keep it private
 
