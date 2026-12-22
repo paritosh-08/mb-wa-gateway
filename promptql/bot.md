@@ -16,13 +16,22 @@ The gateway handles personal conversations. Any bot that installs it, manages it
 
 Check this before asking for account or phone details. If the bot is visible to the wider project, stop, explain why, and help the user continue in a private one. Include only people the owner trusts with the gateway and its messages: anyone who can direct the bot may be able to reach what it can reach.
 
+## Required: a dedicated Supabase project
+
+Do not start the install until the user has both of these:
+
+- **A Supabase project used only for this gateway.** This keeps WhatsApp chats apart from other data. Do not install into a project that holds anything else.
+- **An access token limited to that project.** The user creates it under [Supabase access tokens](https://supabase.com/dashboard/account/tokens), with **Resource access** set to **Project**, only this project selected, and **Preset** set to **Full Access**.
+
+Then [connect Supabase and confirm the project](supabase.md#connect-supabase).
+
 ## Before changing anything
 
 - **Project:** Confirm that this is the PromptQL project that will use the gateway. Do not borrow another project's connections.
-- **Integrations:** The install needs access to the user's Supabase organization, including project setup and SQL, and to their DigitalOcean team. If either connection is missing or lacks access, prompt the user to set it up and wait. Confirm that it reaches the intended account. Prefer access limited to the person doing the install.
+- **Integrations:** The install needs the Supabase connection above and access to the user's DigitalOcean team. If either is missing or lacks access, prompt the user to set it up and wait. Confirm that it reaches the intended account. Prefer access limited to the person doing the install.
 - **Working environment:** The bot needs somewhere private to run commands, reach the server and host the app. If it has none, tell the user what is missing.
 - **Release:** [Find the latest gateway version](do_deploy.md#run-the-gateway) and confirm it with the owner. Use the migrations from that Git tag and the matching image, pinned by digest.
-- **Decisions:** Agree on test or production, resources to create or reuse, region, monthly cost, the gateway's address, who owns the number, and who may manage the gateway or read chats. Suggest only the owner for access.
+- **Decisions:** Agree on test or production, resources to create or reuse, region, monthly cost, the gateway's address, who owns the number, and who may work with the bot. Suggest only the owner.
 - **Consent:** Confirm that the owner may store this number's past and new conversations in the chosen Supabase project. For a first test, use a spare number and separate resources.
 
 Get approval before creating billable resources, changing existing systems, changing access or starting capture.
@@ -31,7 +40,7 @@ Get approval before creating billable resources, changing existing systems, chan
 
 | Stage | Done when |
 | --- | --- |
-| 1. [Prepare Supabase](supabase.md) | The schema and private bucket are verified, and the runtime credentials are stored safely. |
+| 1. [Prepare Supabase](supabase.md) | The owner has confirmed the dedicated project, the schema and private bucket are verified, and the runtime credentials are stored safely. |
 | 2. [Deploy the gateway](do_deploy.md) | One pinned container runs with persistent link storage, behind trusted HTTPS. |
 | 3. [Connect it to PromptQL](gateway.md) | An authenticated status call works from this project. |
 | 4. [Provide the app](app.md) | Approved people can use it and everyone else is refused. |
