@@ -1,7 +1,6 @@
 import makeWASocket, { Browsers, DisconnectReason, downloadMediaMessage, jidNormalizedUser, proto, useMultiFileAuthState } from 'baileys';
-import type { AnyMessageContent } from 'baileys';
 import pino from 'pino';
-import { mkdir, chmod, rm, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, chmod, lstat, readdir, rm, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { DisconnectKind } from './control.ts';
 import type { SavedLink } from './recovery.ts';
@@ -10,6 +9,8 @@ import type { Socket, SocketFactory } from './recorder.ts';
 import { errorMetadata } from './boundary.ts';
 import type { Logger } from './boundary.ts';
 import { phoneFromWhatsApp, relayAddress } from './relay-address.ts';
+import { makeRelaySendPolicy, relayPauseFile, relayPauseMarker } from './relay-send-policy.ts';
+import { whatsappRelaySender } from './whatsapp-relay-send.ts';
 
 export const whatsappSocketProfile = {
   browser: Browsers.ubuntu('Chrome'),
@@ -34,7 +35,6 @@ export function pairingFailure(error: unknown) {
   }
 }
 
-const waSendReceipt = z.object({ key: z.object({ id: z.string().min(1) }) });
 const disconnect = z.object({ lastDisconnect: z.object({ error: errorMetadata }).optional() });
 
 export function classifyDisconnect(update: unknown): DisconnectKind {
@@ -79,7 +79,9 @@ export function savedWhatsAppLink(authDir: string) {
   };
 }
 
-export function whatsappFactory(authDir: string, log: Logger = () => {}): SocketFactory {
+export function whatsappFactory(authDir: string, log: Logger = () => {}, relayEnabled = false): SocketFactory {
+  // One guard for the linked number, shared by every DM and replacement socket.
+  const relayPolicy = relayEnabled ? makeRelaySendPolicy(relayPauseFile(authDir), log) : undefined;
   async function makeSocket(): Promise<Socket> {
     await mkdir(authDir, { recursive: true, mode: 0o700 });
     await chmod(authDir, 0o700);
@@ -94,6 +96,10 @@ export function whatsappFactory(authDir: string, log: Logger = () => {}): Socket
       connectTimeoutMs: 15_000,
       defaultQueryTimeoutMs: 15_000,
     });
+    if (relayPolicy) {
+      socket.ev.on('connection.update', relayPolicy.observeConnection);
+      socket.ev.on('messages.update', relayPolicy.observeMessageUpdates);
+    }
     let pendingAuth = Promise.resolve();
     socket.ev.on('creds.update', () => {
       pendingAuth = pendingAuth.catch(() => {}).then(saveCreds);
@@ -121,26 +127,7 @@ export function whatsappFactory(authDir: string, log: Logger = () => {}): Socket
       flushAuth: () => pendingAuth,
       relayAccount: () => phoneFromWhatsApp(jidNormalizedUser(socket.user?.id)),
       relayPeerPhone,
-      async relaySend(peer, expectedPhone, { text, files }, authorized) {
-        const [first, ...rest] = files;
-        const send = async (content: AnyMessageContent) => {
-          if (!await authorized() || await relayPeerPhone(peer) !== expectedPhone || !await authorized() || await relayPeerPhone(peer) !== expectedPhone) return false;
-          const receipt = await socket.sendMessage(peer, content);
-          return waSendReceipt.safeParse(receipt).success;
-        };
-        // Preserve longer posts rather than truncate them to the caption limit.
-        const useCaption = first && text.length <= 1_024;
-        if (!useCaption && text) {
-          // Do not fetch a bot-supplied URL to build an outbound preview.
-          if (!await send({ text, linkPreview: null })) return { kind: 'delivery-unknown' };
-        }
-        if (first && !await send({ document: first.bytes, mimetype: first.mimeType, fileName: first.fileName,
-          caption: useCaption ? text || undefined : undefined })) return { kind: 'delivery-unknown' };
-        for (const file of rest) {
-          if (!await send({ document: file.bytes, mimetype: file.mimeType, fileName: file.fileName })) return { kind: 'delivery-unknown' };
-        }
-        return { kind: 'sent' };
-      },
+      relaySend: relayPolicy && whatsappRelaySender(relayPolicy, relayPeerPhone, (peer, content) => socket.sendMessage(peer, content)),
       fetchHistory: (...args) => socket.fetchMessageHistory(...args),
       downloadMedia: (message, signal) => downloadMediaMessage(message, 'stream', { options: { signal } }),
       listGroups: () => socket.groupFetchAllParticipating(),
@@ -149,6 +136,15 @@ export function whatsappFactory(authDir: string, log: Logger = () => {}): Socket
       classifyDisconnect,
     };
   }
-  makeSocket.clearAuth = () => rm(authDir, { recursive: true, force: true });
+  makeSocket.relaySendPause = relayPolicy?.status;
+  makeSocket.clearAuth = async () => {
+    // Unlinking must not clear a provider restriction or affect a later restart.
+    const directory = await absentOnEnoent(() => lstat(authDir));
+    if (!directory) return;
+    if (!directory.isDirectory()) throw new Error('WhatsApp auth path is not a directory.');
+    for (const entry of await readdir(authDir)) {
+      if (entry !== relayPauseMarker) await rm(join(authDir, entry), { recursive: true, force: true });
+    }
+  };
   return makeSocket;
 }

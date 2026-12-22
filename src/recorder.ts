@@ -20,6 +20,7 @@ import { recoveryDelay, retryDelay, stableConnectionMs } from './recovery.ts';
 import type { Recovery } from './recovery.ts';
 import type { ConfiguredRelay } from './relay-runtime.ts';
 import type { OutboundPost } from './relay-artifacts.ts';
+import type { RelaySendPolicy } from './relay-send-policy.ts';
 
 type Active = () => boolean;
 export type Socket = GroupSocket & {
@@ -32,7 +33,7 @@ export type Socket = GroupSocket & {
   relaySend?: (address: string, expectedPhone: string, content: OutboundPost, authorized: () => Promise<boolean>) => Promise<unknown>;
   downloadMedia: DownloadMedia; isOnDemand: (event: MessageBatch) => boolean; classifyDisconnect: (update: unknown) => DisconnectKind;
 };
-export type SocketFactory = (() => Promise<Socket>) & { clearAuth: () => Promise<void> };
+export type SocketFactory = (() => Promise<Socket>) & { clearAuth: () => Promise<void>; relaySendPause?: RelaySendPolicy['status'] };
 type Session = {
   restarts: number; retries: number; socket?: Socket; mediaController?: AbortController;
   cancelled: AbortController; starting?: Promise<void>; sync?: SessionSync;
@@ -243,9 +244,9 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
     const connected = () => active() && state.connection === 'connected';
     listen('messages.upsert', messageBatch, event => {
       capture(session, socket, channel, event, event.type === 'notify' && !event.requestId ? 'live' : 'history', groups, dms);
-      if (!feed || !dmRelay || !connected()) return;
+      if (!feed || !dmRelay || !connected() || makeSocket.relaySendPause?.()) return;
       void dmRelay.ingress({ event, account: socket.relayAccount?.(), signal: controller.signal,
-        current: id => connected() && socket.relayAccount?.() === id, submit: feed.submit, peerPhone: socket.relayPeerPhone,
+        current: id => connected() && !makeSocket.relaySendPause?.() && socket.relayAccount?.() === id, submit: feed.submit, peerPhone: socket.relayPeerPhone,
       }).then(results => {
         for (const result of results) if (result !== 'posted' && result !== 'duplicate' && result !== 'not-authorized') log(`DM relay ingress: ${result}.`);
       }).catch(() => log('DM relay could not process an inbound event.'));
@@ -315,7 +316,9 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
     status() {
       const { pairingCode, ...status } = state;
       const code = pairingCode && now() - pairingCode.issuedAt < PAIRING_DISPLAY_MS ? pairingCode.value : null;
-      return { ...status, code, mediaFailureReasons: { ...state.mediaFailureReasons }, hosted };
+      const relaySendPause = dmRelay ? makeSocket.relaySendPause?.() : undefined;
+      return { ...status, code, mediaFailureReasons: { ...state.mediaFailureReasons }, hosted,
+        ...(relaySendPause !== undefined ? { relaySendPause } : {}) };
     },
     async resumeOnStartup() {
       if (!recovery || current || transition || closed) return;

@@ -93,6 +93,17 @@ test('status never returns pairing material; only the authenticated pairing rout
   }
 });
 
+test('authenticated status shows the relay pause only if relay status is provided', async () => {
+  const { api, status, recorder } = fixture();
+  const read = async () => (await api(request(statusPath, { authorization: bearer }), 3000)).json();
+  expect(await read()).not.toHaveProperty('relaySendPause');
+  recorder.status = () => ({ ...status, relaySendPause: null });
+  expect(await read()).toHaveProperty('relaySendPause', null);
+  recorder.status = () => ({ ...status, relaySendPause: 'provider_rate_limited' });
+  expect(await read()).toHaveProperty('relaySendPause', 'provider_rate_limited');
+  expect((await api(request(statusPath), 3000)).status).toBe(401);
+});
+
 test('API dispatches phone pairing, manual resume, history and unlink to the same recorder', async () => {
   const { api, operations } = fixture();
   const history = { chatId: '15550123456@s.whatsapp.net' };

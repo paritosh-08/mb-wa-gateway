@@ -62,6 +62,7 @@ No request body. Returns `200` with:
 | `dmSyncFailures` | number | DM display-name sync failures. |
 | `mediaFailures` | number | Attachment processing failures. |
 | `mediaSkipped` | number | Attachments skipped because the queue was full. |
+| `relaySendPause` | string or `null` (optional) | Present when the DM relay is configured. `null` means no active pause. `provider_rate_limited` or `provider_restriction` requires provider review before resuming. `pause_state_unavailable` means the pause marker could not be read. See [DM relay send limits and pause](mcp-dm-relay.md#send-limits-and-pause). |
 
 Counters are for the recorder session, not durable monitoring history. Status does not return phone numbers, QR data, the pairing code, or relay registrations.
 

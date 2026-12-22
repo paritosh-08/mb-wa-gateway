@@ -23,10 +23,12 @@ export const disconnectStatus = z.union([disconnectKind, recoveryFailure]);
 export type DisconnectStatus = z.infer<typeof disconnectStatus>;
 
 export const connection = z.enum(['idle', 'connecting', 'connected', 'pairing', 'disconnected', 'error']);
+export const providerRelayPause = z.enum(['provider_rate_limited', 'provider_restriction']);
+export const relaySendPause = z.union([providerRelayPause, z.literal('pause_state_unavailable')]);
 export const gatewayStatus = z.object({
   connection, disconnectReason: disconnectStatus.nullable().optional(), hosted: z.boolean(), lastError: z.string().nullable(),
   historyBatches: z.number(), writeFailures: z.number(), groupSyncFailures: z.number(), dmSyncFailures: z.number(),
-  mediaFailures: z.number(), mediaSkipped: z.number(),
+  mediaFailures: z.number(), mediaSkipped: z.number(), relaySendPause: relaySendPause.nullable().optional(),
 });
 
 export const pairingView = z.object({ code: z.string().nullable() });

@@ -5,6 +5,7 @@ import type { RelayRoute, RelaySubmit } from './dm-relay.ts';
 import type { OutboundPost } from './relay-artifacts.ts';
 import type { McpReply } from './promptql-relay-mcp.ts';
 import type { RelayState } from './relay-state.ts';
+import { relaySendSuppression } from './relay-send-policy.ts';
 
 const sent = z.object({ kind: z.literal('sent') }).strict();
 type Session = {
@@ -64,7 +65,9 @@ export function makeRelayFeed({ bindings, transports, log, state }: {
           if (!await authorized() || !await validPeer(route, job.address)) return;
           try {
             const receipt = await session.send(job.address, route.peer, content, authorized);
-            if (!sent.safeParse(receipt).success) log('DM relay send outcome unknown.');
+            const skipped = relaySendSuppression.safeParse(receipt).data;
+            if (skipped) log(`DM relay skipped reply or remainder: ${skipped.reason}.`);
+            else if (!sent.safeParse(receipt).success) log('DM relay send outcome unknown.');
           } catch { log('DM relay send outcome unknown.'); }
         }
         await state.complete(route.revision, job.eventId);
