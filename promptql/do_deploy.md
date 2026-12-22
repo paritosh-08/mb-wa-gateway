@@ -21,7 +21,13 @@ Write the runtime settings directly to an environment file owned by root with mo
 
 ## Run the gateway
 
-The image is `ghcr.io/paritosh-08/mb-wa-gateway`. Check that its revision label matches the reviewed release, and run it by digest. Do not use `latest`. Set `GATEWAY_IMAGE` to the approved digest:
+The repository and image are public, so no GitHub or registry sign-in is needed. To find the image:
+
+1. Look up the versions in the [repository tags](https://github.com/paritosh-08/mb-wa-gateway/tags). Choose the newest stable version. If there is none, use the newest prerelease and tell the owner.
+2. Pull `ghcr.io/paritosh-08/mb-wa-gateway:<version>`. The image tag has no leading `v`: Git tag `v0.1.0` is image tag `0.1.0`. If the image is missing, check whether the [release build](https://github.com/paritosh-08/mb-wa-gateway/actions/workflows/release.yml) finished.
+3. Check that the image's revision label matches the Git tag's commit, then record its digest.
+
+Do not rely on the `latest` image tag. It exists only after a stable release and can change. Run the image by digest, with `GATEWAY_IMAGE` set to `ghcr.io/paritosh-08/mb-wa-gateway@sha256:<digest>`:
 
 ```sh
 docker run -d --name mb-wa-gateway --init --restart unless-stopped \
@@ -68,6 +74,6 @@ Then [connect the gateway](gateway.md).
 
 ## Upgrade and roll back
 
-Check the release for schema or setting changes and agree on a short recording gap. Stop the old container before starting the new one with the same volume and settings. Keep the old container stopped, with automatic restart off, until the new one is stable. Confirm that the gateway reconnects without a new pairing code and records a new message.
+Find the new version [the same way](#run-the-gateway). Compare it with the running version for schema or setting changes, and agree on a short recording gap. Stop the old container before starting the new one with the same volume and settings. Keep the old container stopped, with automatic restart off, until the new one is stable. Confirm that the gateway reconnects without a new pairing code and records a new message.
 
 If it fails, stop the new container before starting the old one. Roll back only if the old version works with the current schema and link state. If WhatsApp reports the link as revoked or replaced, investigate instead of rolling back. Do not revert migrations, delete saved state or open the firewall to recover.

@@ -21,7 +21,7 @@ Check this before asking for account or phone details. If the bot is visible to 
 - **Project:** Confirm that this is the PromptQL project that will use the gateway. Do not borrow another project's connections.
 - **Integrations:** The install needs access to the user's Supabase organization, including project setup and SQL, and to their DigitalOcean team. If either connection is missing or lacks access, prompt the user to set it up and wait. Confirm that it reaches the intended account. Prefer access limited to the person doing the install.
 - **Working environment:** The bot needs somewhere private to run commands, reach the server and host the app. If it has none, tell the user what is missing.
-- **Release:** Choose a reviewed gateway release. Use its migrations and its image, pinned by digest.
+- **Release:** [Find the latest gateway version](do_deploy.md#run-the-gateway) and confirm it with the owner. Use the migrations from that Git tag and the matching image, pinned by digest.
 - **Decisions:** Agree on test or production, resources to create or reuse, region, monthly cost, the gateway's address, who owns the number, and who may manage the gateway or read chats. Suggest only the owner for access.
 - **Consent:** Confirm that the owner may store this number's past and new conversations in the chosen Supabase project. For a first test, use a spare number and separate resources.
 
