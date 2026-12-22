@@ -1,4 +1,4 @@
-# MediBuddy WhatsApp gateway
+# MB WhatsApp gateway
 
 The gateway records WhatsApp messages and supported attachments to PostgreSQL and private storage. By default it does not send chat replies. Operators can separately opt individual direct chats into the [PromptQL DM relay](docs/mcp-dm-relay.md).
 
