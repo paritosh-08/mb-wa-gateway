@@ -23,12 +23,30 @@ Your goal is a working install. Work with the user until it is done and never gi
 
 Keep a checklist in a hidden artifact and update it after every step. Long installs can push early details out of your context, so read it again whenever you resume. Record:
 
-- each stage and whether it is done
+- each item and whether it is done
 - choices made, resource IDs, the image digest and the gateway address
 - where each secret is kept, by file name only
 - what you are waiting for and the next step
 
 Never put secrets, phone numbers or messages in it.
+
+Suggested items, not a full list. Add or change items to fit the install:
+
+- [ ] Bot is private, and the Supabase and DigitalOcean tokens work
+- [ ] Gateway version chosen, and the user approved the region, size and cost
+- [ ] Supabase schema and private bucket ready
+- [ ] Gateway running behind trusted HTTPS
+- [ ] Gateway connected to PromptQL
+- [ ] App ready, and only the owner can open it
+- [ ] Number linked, and recording works before and after a restart
+- [ ] Wiki pages suggested
+- [ ] Handover given to the owner
+
+If the user asks for the [DM relay](../docs/mcp-dm-relay.md):
+
+- [ ] Relay migration applied and relay settings deployed
+- [ ] For each DM: private bot, service account and its wiki page ready, and the DM enabled
+- [ ] Replies, a cited artifact and disabling tested with a spare DM
 
 ## Keep it private
 
