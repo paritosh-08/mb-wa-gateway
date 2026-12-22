@@ -36,7 +36,7 @@ Include loading, empty and error states, and make it work well on a phone. Leave
 ## Data sources
 
 - **Gateway:** Use the [management API](../docs/gateway-api.md) for status, pairing, reconnecting, unlinking and history requests. A `202` means that the request started, so follow the status until it finishes. Do not retry these actions automatically.
-- **Archive:** The gateway does not serve messages. Read them with read-only SQL through the owner's [Supabase Project Integration](supabase.md#connect-supabase) integration, while the owner is using the app. Fetch attachments from the private `wa-media` bucket with the app's own key. The [migrations](../supabase/migrations) define the tables and bucket. Page through results, to keep responses small. Messages can share a timestamp, so use the message ID as a second sort key.
+- **Archive:** The gateway does not serve messages. Read them with read-only SQL through the owner's [Supabase Project Management](supabase.md#connect-supabase) integration, while the owner is using the app. Fetch attachments from the private `wa-media` bucket with the app's own key. The [migrations](../supabase/migrations) define the tables and bucket. Page through results, to keep responses small. Messages can share a timestamp, so use the message ID as a second sort key.
 
 ## Safety rules
 

@@ -4,7 +4,7 @@ Part of the [gateway install](bot.md). The gateway stores messages in Postgres a
 
 ## Connect Supabase
 
-Use one personal custom integration, both for the install and for reading recorded data later. Its name must be exactly **Supabase Project Integration**, so that every bot can find it.
+Use one personal custom integration, both for the install and for reading recorded data later. Its name must be exactly **Supabase Project Management**, so that every bot can find it.
 
 1. Check whether an integration with that exact name exists and is personal. If there is none, create it for the Supabase Management API at `https://api.supabase.com`, sending the token as `Authorization: Bearer <token>`. Make it personal, not shared, so that each person connects with their own token.
 2. If the user has not connected it, ask them to do so with their project access token. They enter it in the secure connection form, never in chat. If they have no project or token yet, give them the [requirements](bot.md#required-a-dedicated-supabase-project) and wait.
@@ -37,6 +37,6 @@ The gateway receives only `SUPABASE_URL`, its own `SUPABASE_SECRET_KEY` and `API
 
 ## Read recorded data
 
-Bots that query messages use the same **Supabase Project Integration** integration, with read-only SQL. The token itself can change or delete the project, so do not share the connection, and get the owner's approval before any write.
+Bots that query messages use the same **Supabase Project Management** integration, with read-only SQL. The token itself can change or delete the project, so do not share the connection, and get the owner's approval before any write.
 
 Do not connect this database to PromptQL as a general data source. That can expose messages and unrelated tables to more people than intended.
