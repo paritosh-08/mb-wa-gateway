@@ -4,7 +4,7 @@ import { wireNumber } from './boundary.ts';
 
 import { relayAddress, relayPhone, senderPhone } from './relay-address.ts';
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
-export const botId = z.uuid().transform(value => value.toLowerCase());
+export const botId = z.uuid().toLowerCase();
 export const eventId = z.string().regex(/^[0-9]{1,40}$/).refine(value => /[1-9]/.test(value));
 export const relayText = z.string().max(4_000).refine(value => Boolean(value.trim()));
 const surface = z.object({ account: relayPhone, peer: relayPhone });

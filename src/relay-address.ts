@@ -1,6 +1,8 @@
 import { z } from 'zod';
 
-export const relayPhone = z.string().regex(/^\+?[1-9][0-9]{7,14}$/).transform(value => value.startsWith('+') ? value : `+${value}`);
+// The final pipe states the normalized form, so response schemas can describe it.
+export const relayPhone = z.string().regex(/^\+?[1-9][0-9]{7,14}$/).transform(value => value.startsWith('+') ? value : `+${value}`)
+  .pipe(z.string().regex(/^\+[1-9][0-9]{7,14}$/));
 export const relayAddress = z.string().regex(/^[0-9]{1,30}@(?:lid|s\.whatsapp\.net)$/);
 const phoneAddress = z.string().regex(/^[1-9][0-9]{7,14}(?::[0-9]+)?@s\.whatsapp\.net$/);
 export function phoneFromWhatsApp(value: unknown) {

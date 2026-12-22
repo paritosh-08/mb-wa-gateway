@@ -1,14 +1,19 @@
 import { z } from 'zod';
 import { chatIdSchema } from './messages.ts';
 
-const phoneInput = z.string().regex(/^[1-9]\d{7,14}$/);
-const consent = { testOnly: z.boolean().optional(), cloudCapture: z.boolean().optional() };
+const phoneInput = z.string().regex(/^[1-9]\d{7,14}$/).meta({ description: 'International number with country code, digits only.' });
+const consent = {
+  testOnly: z.boolean().optional().meta({ description: 'Must be true with the local storage fixture. Confirms a spare test number.' }),
+  cloudCapture: z.boolean().optional().meta({ description: 'Must be true with hosted Supabase. Confirms authorization to store past and new messages there.' }),
+};
 export const linkConsent = z.object(consent);
 export const linkInput = z.discriminatedUnion('mode', [
   z.strictObject({ mode: z.literal('code'), phone: phoneInput, ...consent }),
   z.strictObject({ mode: z.literal('resume'), ...consent }),
 ]);
-export const olderInput = z.strictObject({ chatId: chatIdSchema });
+export const olderInput = z.strictObject({ chatId: chatIdSchema.meta({
+  description: 'Exact chat_id of a recorded DM or group, not a bare phone number. Ends in @g.us, @s.whatsapp.net, @lid, @hosted, @hosted.lid, or @c.us.',
+}) });
 export type Link = z.infer<typeof linkInput>;
 export type ControlFailure = 'link_confirmation' | 'phone' | 'link_active' | 'no_saved_link' | 'saved_link' | 'revoked_link' |
   'transition' | 'chat_id' | 'not_connected' | 'history_pending' | 'no_anchor' | 'link_changed';
