@@ -24,9 +24,12 @@ const neutral = z.literal(0).nullish();
 const off = z.literal(false).nullish();
 const messageContextInfo = z.object({ messageAddOnDurationInSecs: neutral, messageAddOnExpiryType: neutral,
   limitSharing: absent, limitSharingV2: absent }).nullish();
+// Baileys delivers decoded protobuf objects whose prototype carries a null default
+// for every message type. Strict parsing enumerates those, so keep own fields only.
+const ownFields = (value: unknown) => typeof value === 'object' && value !== null ? { ...value } : value;
 const packetSchema = z.object({
   key: z.object({ remoteJid: relayAddress, remoteJidAlt: z.string().max(128).nullish(), fromMe: z.literal(false), id, participant: z.nullish(z.literal('')) }),
-  message: z.union([
+  message: z.preprocess(ownFields, z.union([
     z.object({ conversation: relayText, messageContextInfo }).strict().transform(({ conversation }) => ({ conversation })),
     // Retain only new text from ordinary previews/quotes. Never unwrap a payload.
     z.object({ messageContextInfo, extendedTextMessage: z.object({
@@ -34,7 +37,7 @@ const packetSchema = z.object({
       contextInfo: z.object({ expiration: neutral, ephemeralSettingTimestamp: absent,
         ephemeralSharedSecret: absent, disappearingMode: absent }).nullish(),
     }).transform(({ text }) => ({ text })) }).strict().transform(({ extendedTextMessage }) => ({ extendedTextMessage })),
-  ]),
+  ])),
   messageTimestamp: wireNumber,
   ephemeralStartTimestamp: absent, ephemeralExpirationTimestamp: absent, ephemeralDuration: neutral,
   ephemeralOffToOn: off, ephemeralOutOfSync: off, keepInChat: absent, isGroupHistoryMessage: off,
