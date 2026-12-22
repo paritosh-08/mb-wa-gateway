@@ -8,9 +8,12 @@ import { relayMcpUrl } from './relay-config.ts';
 
 const endpoint = relayMcpUrl.transform(value => new URL(value));
 const token = z.string().regex(/^[\x21-\x7e]{1,4096}$/);
-const inputs = z.object({ botId, text: relayText }).strict();
-const posted = z.object({ status: z.literal('success'), thread_id: botId, thread_event_id: eventId });
+const inputs = z.object({ botId, text: relayText,
+  file: z.object({ fileName: z.string().min(1).max(255), mimeType: z.string().min(1).max(255), bytes: z.instanceof(Buffer) }).strict().optional() }).strict();
+// After `upload_failed` the bot still answers the text, so its reply must be collected.
+const posted = z.object({ status: z.enum(['success', 'upload_failed']), thread_id: botId, thread_event_id: eventId });
 const timeLimitMs = 10_000;
+const uploadLimitMs = 30_000;
 
 // Continue an existing bot; the ask receipt is required before waiting for a response.
 export function makePromptqlMcpAsk(config: unknown, fetchFn: FetchLike = globalThis.fetch) {
@@ -19,12 +22,14 @@ export function makePromptqlMcpAsk(config: unknown, fetchFn: FetchLike = globalT
   return async (input: unknown, signal: AbortSignal, authorized: () => boolean | Promise<boolean> = () => true): Promise<AskOutcome> => {
     const target = inputs.safeParse(input);
     if (!target.success || signal.aborted) return { kind: 'rejected' };
+    const { file } = target.data;
     const result = await call('ask_promptql', {
       // Preserve external text as text, not PromptQL mention/reference markup.
       // The MCP input also has a three-character minimum.
       thread_id: target.data.botId,
       query: target.data.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').padEnd(3),
       agent_response: 'force_respond',
+      ...(file ? { files: [{ file_name: file.fileName, mime_type: file.mimeType, content_base64: file.bytes.toString('base64') }] } : {}),
     }, signal, authorized);
     if (!result.called) return { kind: 'rejected' };
     if (!result.result || result.result.isError) return { kind: 'delivery-unknown' };
@@ -60,7 +65,7 @@ export function makePromptqlMcpCall(config: unknown, fetchFn: FetchLike = global
   const authorization = `pat ${parsed.data.token}`;
   return async (name: string, args: Record<string, unknown>, signal: AbortSignal, authorized: () => boolean | Promise<boolean> = () => true) => {
     if (signal.aborted) return { called: false };
-    const budget = name === 'get_latest_promptql_thread_response' ? 125_000 : timeLimitMs;
+    const budget = name === 'get_latest_promptql_thread_response' ? 125_000 : args.files ? uploadLimitMs : timeLimitMs;
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
     const transport = new StreamableHTTPClientTransport(url, {
       requestInit: { headers: { authorization }, redirect: 'error' },

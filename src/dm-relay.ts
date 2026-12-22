@@ -1,12 +1,18 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { wireNumber } from './boundary.ts';
+import type { Logger } from './boundary.ts';
+import { boundedMedia, MediaError } from './media.ts';
+import type { DownloadMedia } from './media.ts';
+import { MAX_RELAY_FILE_BYTES, relayContent } from './relay-content.ts';
+import type { RelayAttachment, RelayContent, RelayFile } from './relay-content.ts';
 
 import { relayAddress, relayPhone, senderPhone } from './relay-address.ts';
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 export const botId = z.uuid().toLowerCase();
 export const eventId = z.string().regex(/^[0-9]{1,40}$/).refine(value => /[1-9]/.test(value));
-export const relayText = z.string().max(4_000).refine(value => Boolean(value.trim()));
+// WhatsApp's own text limit.
+export const relayText = z.string().max(65_536).refine(value => Boolean(value.trim()));
 const surface = z.object({ account: relayPhone, peer: relayPhone });
 export const relayTarget = surface.strict().refine(({ account, peer }) => account !== peer);
 const binding = surface.extend({ botId, revision: id, enabledAt: z.number().int().nonnegative() }).strict();
@@ -19,28 +25,13 @@ const batchSchema = z.object({
   peerDataRequestSessionId: z.nullish(z.literal('')), syncType: z.nullish(z.never()),
   messages: z.array(z.unknown()).max(64),
 });
-const absent = z.nullish(z.never());
-const neutral = z.literal(0).nullish();
-const off = z.literal(false).nullish();
-const messageContextInfo = z.object({ messageAddOnDurationInSecs: neutral, messageAddOnExpiryType: neutral,
-  limitSharing: absent, limitSharingV2: absent }).nullish();
-// Baileys delivers decoded protobuf objects whose prototype carries a null default
-// for every message type. Strict parsing enumerates those, so keep own fields only.
-const ownFields = (value: unknown) => typeof value === 'object' && value !== null ? { ...value } : value;
+// Check only what routing and freshness need. relayContent reads the body, so a
+// field WhatsApp adds to a message cannot stop the relay.
 const packetSchema = z.object({
   key: z.object({ remoteJid: relayAddress, remoteJidAlt: z.string().max(128).nullish(), fromMe: z.literal(false), id, participant: z.nullish(z.literal('')) }),
-  message: z.preprocess(ownFields, z.union([
-    z.object({ conversation: relayText, messageContextInfo }).strict().transform(({ conversation }) => ({ conversation })),
-    // Retain only new text from ordinary previews/quotes. Never unwrap a payload.
-    z.object({ messageContextInfo, extendedTextMessage: z.object({
-      text: relayText, viewOnce: off,
-      contextInfo: z.object({ expiration: neutral, ephemeralSettingTimestamp: absent,
-        ephemeralSharedSecret: absent, disappearingMode: absent }).nullish(),
-    }).transform(({ text }) => ({ text })) }).strict().transform(({ extendedTextMessage }) => ({ extendedTextMessage })),
-  ])),
+  message: z.unknown(),
   messageTimestamp: wireNumber,
-  ephemeralStartTimestamp: absent, ephemeralExpirationTimestamp: absent, ephemeralDuration: neutral,
-  ephemeralOffToOn: off, ephemeralOutOfSync: off, keepInChat: absent, isGroupHistoryMessage: off,
+  isGroupHistoryMessage: z.literal(false).nullish(),
 });
 export const askHandle = z.object({ botId, eventId }).strict();
 const askOutcome = z.discriminatedUnion('kind', [
@@ -53,6 +44,7 @@ type Route = RelayRoute;
 type Surface = Readonly<z.infer<typeof surface>>;
 export type AskHandle = Readonly<z.infer<typeof askHandle>>;
 export type AskOutcome = z.infer<typeof askOutcome>;
+export type RelayQuestion = { text: string; file?: RelayFile };
 export type RelaySubmit = (route: RelayRoute, address: string, ask: () => Promise<string | undefined>) => Promise<boolean | undefined>;
 type Source = {
   submit: RelaySubmit;
@@ -62,13 +54,15 @@ type Source = {
   signal: AbortSignal;
   current: (account: string) => boolean;
   peerPhone?: (address: string) => Promise<string | undefined>;
+  download: DownloadMedia;
 };
 type State = 'not-authorized' | 'busy' | 'duplicate' | 'claim-failed' | 'ask-rejected' | 'delivery-unknown' | 'posted';
 type Options = {
   readBindings: () => unknown | Promise<unknown>; // Fresh management registrations, never archive data.
   claim: (key: string, route: Route) => Promise<boolean | undefined>; // Must persist before resolving true.
-  ask: (route: Route, text: string, signal: AbortSignal, authorized: () => Promise<boolean>) => Promise<unknown>;
+  ask: (route: Route, question: RelayQuestion, signal: AbortSignal, authorized: () => Promise<boolean>) => Promise<unknown>;
   now?: () => number;
+  log?: Logger;
 };
 
 function routeKey({ account, peer }: Surface) { return JSON.stringify([account, peer]); }
@@ -78,7 +72,7 @@ const maxPerDm = 4;
 const exchangeMs = 60_000;
 
 // This module has no archive store or credentials.
-export function makeDmRelay({ readBindings, claim, ask, now = Date.now }: Options) {
+export function makeDmRelay({ readBindings, claim, ask, now = Date.now, log = () => {} }: Options) {
   const queues = new Map<string, { tail: Promise<State>; size: number }>();
   let pending = 0;
 
@@ -94,7 +88,16 @@ export function makeDmRelay({ readBindings, claim, ask, now = Date.now }: Option
     return route && sentAt > route.enabledAt ? Object.freeze(route) : undefined;
   }
 
-  async function dispatch(source: Source, target: Surface, initial: Route, sentAt: number, messageId: string, address: string, text: string): Promise<State> {
+  // The bytes stay in memory for this one ask. If they cannot be fetched, the text still goes.
+  async function fetchFile({ fileName, mimeType, ...media }: RelayAttachment, download: DownloadMedia, signal: AbortSignal): Promise<RelayFile | undefined> {
+    try { return { fileName, mimeType, bytes: await boundedMedia(media, download, signal, MAX_RELAY_FILE_BYTES) }; }
+    catch (error) {
+      log(`DM relay left out an attachment (${error instanceof MediaError ? error.reason : 'download'}).`);
+      return undefined;
+    }
+  }
+
+  async function dispatch(source: Source, target: Surface, initial: Route, sentAt: number, messageId: string, address: string, { text, attachment }: RelayContent): Promise<State> {
     const signal = AbortSignal.any([source.signal, AbortSignal.timeout(exchangeMs)]);
     const linked = () => !signal.aborted && currentLink(target, sentAt, source);
     async function authorizedPeer() {
@@ -117,9 +120,10 @@ export function makeDmRelay({ readBindings, claim, ask, now = Date.now }: Option
           const claimed = await claim(key, initial);
           if (claimed !== true) { state = claimed === false ? 'duplicate' : 'claim-failed'; return undefined; }
         } catch { state = 'claim-failed'; return undefined; }
+        const file = attachment && await fetchFile(attachment, source.download, signal);
         if (!await authorizedPeer()) return undefined;
         state = 'delivery-unknown';
-        const outcome = askOutcome.safeParse(await ask(initial, text, signal, authorizedPeer)).data;
+        const outcome = askOutcome.safeParse(await ask(initial, { text, file }, signal, authorizedPeer)).data;
         if (outcome?.kind === 'rejected') state = 'ask-rejected';
         if (outcome?.kind !== 'accepted' || outcome.handle.botId !== initial.botId) return undefined;
         state = 'posted';
@@ -129,13 +133,13 @@ export function makeDmRelay({ readBindings, claim, ask, now = Date.now }: Option
     return state;
   }
 
-  function submit(source: Source, target: Surface, initial: Route, sentAt: number, messageId: string, address: string, text: string): Promise<State> {
+  function submit(source: Source, target: Surface, initial: Route, sentAt: number, messageId: string, address: string, content: RelayContent): Promise<State> {
     const key = routeKey(target);
     const queue = queues.get(key) ?? { tail: Promise.resolve<State>('busy'), size: 0 };
     if (pending >= maxPending || queue.size >= maxPerDm) return Promise.resolve('busy');
     pending++;
     queue.size++;
-    queue.tail = queue.tail.then(() => dispatch(source, target, initial, sentAt, messageId, address, text)).finally(() => {
+    queue.tail = queue.tail.then(() => dispatch(source, target, initial, sentAt, messageId, address, content)).finally(() => {
       pending--;
       if (--queue.size === 0) queues.delete(key);
     });
@@ -164,8 +168,9 @@ export function makeDmRelay({ readBindings, claim, ask, now = Date.now }: Option
       const sentAt = messageTimestamp * 1000;
       const route = currentLink(target, sentAt, source) ? routeFor(target, sentAt, rows.data) : undefined;
       if (!route) continue;
-      const text = 'conversation' in message ? message.conversation : message.extendedTextMessage.text;
-      work.push(submit(source, target, route, sentAt, key.id, key.remoteJid, text));
+      const content = relayContent(key.id, message);
+      if (!content || !relayText.safeParse(content.text).success) continue;
+      work.push(submit(source, target, route, sentAt, key.id, key.remoteJid, content));
     }
     return Promise.all(work);
   };

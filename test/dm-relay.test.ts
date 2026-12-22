@@ -18,13 +18,13 @@ function fixture(options: Partial<Parameters<typeof makeDmRelay>[0]> = {}) {
   const state = { entries: [alice, bob], time: stamp, socket: account, link: new AbortController() };
   const relay = makeDmRelay({ readBindings: () => state.entries, now: () => state.time,
     claim: async key => { if (claimed.has(key)) return false; claimed.add(key); return true; },
-    async ask(route, text) {
+    async ask(route, { text }) {
       seen.push([route.botId, text]);
       return { kind: 'accepted', handle: { botId: route.botId, eventId: String(seen.length) } };
     }, ...options,
   });
   return { state, seen, run: (value: unknown, linked = account, peerPhone?: (address: string) => Promise<string | undefined>) => relay({ account: linked, event: value, signal: state.link.signal,
-    current: id => id === state.socket, submit: async (_, __, ask) => Boolean(await ask()), peerPhone,
+    current: id => id === state.socket, submit: async (_, __, ask) => Boolean(await ask()), peerPhone, download: async () => { throw new Error('no media expected'); },
   }) };
 }
 
@@ -40,7 +40,7 @@ test('reads unmentioned opted-in traffic within exact account and DM; siblings c
   expect(f.seen.at(-1)).toEqual([alice.botId, 'text-same']);
 });
 
-test('unregistered, unverified alias, self, own, group, historical, disappearing and nontext packets never reach the service', async () => {
+test('unregistered, unverified alias, self, own, group, historical and contentless packets never reach the service', async () => {
   const f = fixture();
   const p = packet('excluded');
   for (const value of [
@@ -50,16 +50,8 @@ test('unregistered, unverified alias, self, own, group, historical, disappearing
       { ...p, key: { ...p.key, remoteJidAlt: '15550100102@s.whatsapp.net' } },
       { ...p, key: { ...p.key, remoteJid: '2222@lid', remoteJidAlt: '15550100999@s.whatsapp.net' } },
       { ...p, key: { ...p.key, fromMe: true } }, { ...p, key: { ...p.key, fromMe: undefined } },
-      { ...p, ephemeralDuration: 86400 }, { ...p, ephemeralStartTimestamp: 1 }, { ...p, ephemeralExpirationTimestamp: 1 }, { ...p, keepInChat: {} },
       { ...p, isGroupHistoryMessage: true },
-      packet('sharing', alice.peer, { conversation: 'no', messageContextInfo: { limitSharing: {} } }),
-      packet('duration', alice.peer, { conversation: 'no', messageContextInfo: { messageAddOnDurationInSecs: 100 } }),
-      packet('expiration', alice.peer, { extendedTextMessage: { text: 'no', contextInfo: { expiration: 86400 } } }),
-      packet('mode', alice.peer, { extendedTextMessage: { text: 'no', contextInfo: { disappearingMode: {} } } }),
-      packet('view', alice.peer, { extendedTextMessage: { text: 'no', viewOnce: true } }),
-      packet('ephemeral', alice.peer, { ephemeralMessage: { message: { conversation: 'no' } } }),
-      packet('view-once', alice.peer, { viewOnceMessageV2: { message: { conversation: 'no' } } }),
-      packet('image', alice.peer, { imageMessage: { caption: 'no' } }),
+      packet('reaction', alice.peer, { reactionMessage: { text: 'no' } }), packet('blank', alice.peer, { conversation: ' ' }), packet('empty', alice.peer, null),
       packet('expired', alice.peer, { conversation: 'no' }, stamp - 61_000),
       packet('future', alice.peer, { conversation: 'no' }, stamp + 1_000)),
   ]) expect(await f.run(value)).toEqual([]);

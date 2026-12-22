@@ -126,7 +126,7 @@ test('the authenticated relay API checks scoped bot access over MCP, persists en
     expect((await wrong.registrations.rotate({ account, peer: alpha.peer, mcpToken: next })).kind).toBe('endpoint_mismatch');
     expect((await wrong.registrations.enable({ ...alpha, mcpToken: next }, () => true)).kind).toBe('endpoint_mismatch');
     const wrongFeed = wrong.feed({ account, signal: link.signal, current: () => true, peerPhone: async () => alpha.peer, async send() { throw new Error('must not send'); } });
-    expect(await wrong.ingress({ account, current: () => true, signal: link.signal, submit: wrongFeed.submit,
+    expect(await wrong.ingress({ account, current: () => true, signal: link.signal, submit: wrongFeed.submit, download: async () => { throw new Error('no media fixture required'); },
       event: { type: 'notify', messages: [post('wrong-plane', alpha.peer, 'must not send', Math.ceil(stamp))] } })).toEqual([]);
     expect(calls).toHaveLength(validated);
     wrong.close();
@@ -135,7 +135,7 @@ test('the authenticated relay API checks scoped bot access over MCP, persists en
     const nowBucket = Math.ceil(stamp);
     await Bun.sleep(Math.max(0, nowBucket * 1_000 - Date.now() + 15));
     const feed = relay.feed({ account, signal: link.signal, current: () => true, peerPhone: async jid => jid.endsWith('@s.whatsapp.net') ? `+${jid.split('@')[0]}` : undefined, async send() { throw new Error('no WhatsApp fixture required'); } });
-    const push = (...rows: ReturnType<typeof post>[]) => relay.ingress({ account, current: () => true, signal: link.signal, submit: feed.submit,
+    const push = (...rows: ReturnType<typeof post>[]) => relay.ingress({ account, current: () => true, signal: link.signal, submit: feed.submit, download: async () => { throw new Error('no media fixture required'); },
       event: { type: 'notify', messages: rows } });
     expect(await push(post('same', alpha.peer, 'alpha message', nowBucket), post('same', beta.peer, 'beta message', nowBucket))).toEqual(['posted', 'posted']);
     expect(messages.sort()).toEqual([[beta.mcpToken, beta.botId, 'beta message'], [next, alpha.botId, 'alpha message']].sort());

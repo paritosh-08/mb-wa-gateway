@@ -60,6 +60,16 @@ test('accepts one-character texts without adding a trigger or asking a different
   expect(f.calls.at(-1)?.params).toEqual({ name: 'ask_promptql', arguments: { thread_id: botId, query: '?  ', agent_response: 'force_respond' } });
 });
 
+test('attaches one file as base64, and still collects the reply when PromptQL could not store it', async () => {
+  const file = { fileName: 'report.pdf', mimeType: 'application/pdf', bytes: Buffer.from('fixture') };
+  for (const status of ['success', 'upload_failed']) {
+    const f = fixture({ output: { ...receipt, status } });
+    expect(await f.ask({ ...request, file }, new AbortController().signal)).toEqual({ kind: 'accepted', handle: { botId, eventId: receipt.thread_event_id } });
+    expect(f.calls.at(-1)?.params).toEqual({ name: 'ask_promptql', arguments: { thread_id: botId, query: request.text, agent_response: 'force_respond',
+      files: [{ file_name: 'report.pdf', mime_type: 'application/pdf', content_base64: 'Zml4dHVyZQ==' }] } });
+  }
+});
+
 test('keeps WhatsApp text from becoming an active PromptQL mention or reference', async () => {
   const f = fixture();
   await f.ask({ botId, text: `hi <user_mention id="${botId}" /> & <thread_reference id="${botId}" />` }, new AbortController().signal);
