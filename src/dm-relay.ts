@@ -45,7 +45,8 @@ type Surface = Readonly<z.infer<typeof surface>>;
 export type AskHandle = Readonly<z.infer<typeof askHandle>>;
 export type AskOutcome = z.infer<typeof askOutcome>;
 export type RelayQuestion = { text: string; file?: RelayFile };
-export type RelaySubmit = (route: RelayRoute, address: string, ask: () => Promise<string | undefined>) => Promise<boolean | undefined>;
+// The ask calls `posting` just before it can reach the bot.
+export type RelaySubmit = (route: RelayRoute, address: string, ask: (posting: () => void) => Promise<string | undefined>) => Promise<boolean | undefined>;
 type Source = {
   submit: RelaySubmit;
   account: unknown;
@@ -114,7 +115,7 @@ export function makeDmRelay({ readBindings, claim, ask, now = Date.now, log = ()
     const key = createHash('sha256').update(JSON.stringify(['dm-mcp-v1', target.account, target.peer, messageId])).digest('hex');
     let state: State = 'not-authorized';
     try {
-      await source.submit(initial, address, async () => {
+      await source.submit(initial, address, async posting => {
         if (!await authorizedPeer()) return undefined;
         try {
           const claimed = await claim(key, initial);
@@ -123,6 +124,7 @@ export function makeDmRelay({ readBindings, claim, ask, now = Date.now, log = ()
         const file = attachment && await fetchFile(attachment, source.download, signal);
         if (!await authorizedPeer()) return undefined;
         state = 'delivery-unknown';
+        posting();
         const outcome = askOutcome.safeParse(await ask(initial, { text, file }, signal, authorizedPeer)).data;
         if (outcome?.kind === 'rejected') state = 'ask-rejected';
         if (outcome?.kind !== 'accepted' || outcome.handle.botId !== initial.botId) return undefined;

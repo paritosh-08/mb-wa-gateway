@@ -16,7 +16,7 @@ async function relay(message: proto.IMessage, { envelope = {}, download = async 
     ask: async (_, question) => { asked.push(question); return { kind: 'accepted', handle: { botId, eventId: '1' } }; } });
   const decoded = proto.Message.decode(proto.Message.encode(proto.Message.fromObject(message)).finish());
   await run({ account, signal: new AbortController().signal, current: () => true, peerPhone: async () => peer, download,
-    submit: async (_, __, ask) => Boolean(await ask()),
+    submit: async (_, __, ask) => Boolean(await ask(() => {})),
     event: { type: 'notify', messages: [{ key: { remoteJid: '1111@lid', remoteJidAlt: '15550100101@s.whatsapp.net', fromMe: false, id: 'WIRE1' }, messageTimestamp: now / 1000, message: decoded, ...envelope }] } });
   return { asked, logs };
 }

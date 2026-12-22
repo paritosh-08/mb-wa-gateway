@@ -12,6 +12,7 @@ const alphaJid = '1111@lid', betaJid = '15550100202@s.whatsapp.net';
 const doc = '14cb096e-c719-4d23-9ac4-6690c3c5b655';
 const missing = '15cb096e-c719-4d23-9ac4-6690c3c5b655';
 const completed = (message: string): McpReply => ({ status: 'completed', message, artifacts: [] });
+const ask = (cursor: string) => async (posting: () => void) => { posting(); return cursor; };
 async function until(predicate: () => boolean | Promise<boolean>) {
   for (let n = 0; n < 120; n++) { if (await predicate()) return; await Bun.sleep(5); }
   throw new Error('Expected relay test transition did not occur');
@@ -25,6 +26,7 @@ function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => P
   let lease = new AbortController();
   let alphaPhone = alpha.peer;
   let uncertain = false;
+  let hold: Promise<void> | undefined;
   let now = 0;
   const render = makeRelayArtifacts(async (name, args) => {
     downloads.push([name, args]);
@@ -45,13 +47,14 @@ function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => P
     async send(peer, phone, content, guard) {
       expect(await guard()).toBe(true);
       wires.push([peer, phone, content.text, content.files.map(file => file.bytes.toString())]);
+      await hold;
       if (uncertain) throw new Error('unknown');
       return { kind: 'sent' };
     },
   });
   return { state, open, wires, downloads, logs, lookups, socket, advance: () => { now += 5_000; },
     revoke() { routes = [beta]; }, rotate() { lease.abort(); lease = new AbortController(); },
-    misroute() { alphaPhone = beta.peer; }, uncertain() { uncertain = true; } };
+    misroute() { alphaPhone = beta.peer; }, uncertain() { uncertain = true; }, holdSend(until: Promise<void>) { hold = until; } };
 }
 
 test('only completed MCP replies are forwarded, by saved cursor and DM, with exact cited artifact versions', async () => {
@@ -69,7 +72,7 @@ test('only completed MCP replies are forwarded, by saved cursor and DM, with exa
   await one.tick();
   expect(f.wires).toEqual([]);
   expect(await one.submit(alpha, alphaJid, async () => '4')).toBe(true);
-  expect(await one.submit(alpha, alphaJid, async () => { throw new Error('overlapped ask'); })).toBe(false);
+  expect(await one.submit(alpha, alphaJid, ask('5'))).toBe(true);
   expect(await one.submit(beta, betaJid, async () => '8')).toBe(true);
   await one.tick();
   await until(() => f.wires.length === 1 && f.lookups.length === 2);
@@ -81,6 +84,104 @@ test('only completed MCP replies are forwarded, by saved cursor and DM, with exa
   expect(f.wires).toEqual([betaWire,
     [alphaJid, alpha.peer, 'alpha answer `<artifact identifier="literal" />`  \n\n(1 attachment could not be sent.)', ['fixture bytes']]]);
   expect(f.downloads).toEqual([['download_promptql_artifact', { artifact_id: doc, version: 0 }]]);
+  f.socket.abort();
+});
+
+test('a question asked while a reply is pending goes out at once and both get one reply', async () => {
+  for (const first of [completed('answer to the first only'), { status: 'server_cancelled', artifacts: [] } satisfies McpReply]) {
+    for (const timing of ['asked', 'asking'] as const) {
+      const waiting = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+      const receipt = Promise.withResolvers<string>();
+      let waits = 0;
+      const f = fixture(async () => {
+        if (++waits > 1) return completed('answer to both');
+        waiting.resolve();
+        await finish.promise;
+        return first;
+      });
+      const feed = f.open();
+      await feed.submit(alpha, alphaJid, async () => '5');
+      await feed.tick();
+      await waiting.promise;
+      let asked = false;
+      const second = feed.submit(alpha, alphaJid, async posting => { posting(); asked = true; return receipt.promise; });
+      await until(() => asked);
+      if (timing === 'asked') { receipt.resolve('6'); await second; }
+      finish.resolve();
+      await Bun.sleep(15);
+      receipt.resolve('6');
+      expect(await second).toBe(true);
+      expect(f.wires).toEqual([]);
+      expect((await f.state.job(alpha.revision))?.eventId).toBe('5');
+      f.advance();
+      await feed.tick();
+      await until(async () => !await f.state.job(alpha.revision));
+      expect(f.lookups).toEqual([[alpha.botId, '5'], [alpha.botId, '5']]);
+      expect(f.wires.map(wire => wire[2])).toEqual(['answer to both']);
+      f.socket.abort();
+    }
+  }
+});
+
+test('a question asked while a reply is being sent goes out at once and gets its own reply', async () => {
+  const release = Promise.withResolvers<void>();
+  const f = fixture(async (_, cursor) => completed(`answer from ${cursor}`));
+  f.holdSend(release.promise);
+  const feed = f.open();
+  await feed.submit(alpha, alphaJid, async () => '5');
+  await feed.tick();
+  await until(() => f.wires.length === 1);
+  let asked = false;
+  const second = feed.submit(alpha, alphaJid, async posting => { posting(); asked = true; return '6'; });
+  await until(() => asked);
+  release.resolve();
+  expect(await second).toBe(true);
+  expect((await f.state.job(alpha.revision))?.eventId).toBe('6');
+  await until(async () => { await feed.tick(); return !await f.state.job(alpha.revision); });
+  expect(f.wires.map(wire => wire[2])).toEqual(['answer from 5', 'answer from 6']);
+  f.socket.abort();
+});
+
+test('a finished reply does not wait for a later question whose file is still downloading', async () => {
+  const downloaded = Promise.withResolvers<void>();
+  const f = fixture(async (_, cursor) => completed(`answer from ${cursor}`));
+  const feed = f.open();
+  await feed.submit(alpha, alphaJid, ask('5'));
+  const second = feed.submit(alpha, alphaJid, async posting => { await downloaded.promise; return ask('6')(posting); });
+  await feed.tick();
+  await until(async () => !await f.state.job(alpha.revision));
+  downloaded.resolve();
+  expect(await second).toBe(true);
+  await until(async () => { await feed.tick(); return !await f.state.job(alpha.revision); });
+  expect(f.wires.map(wire => wire[2])).toEqual(['answer from 5', 'answer from 6']);
+  f.socket.abort();
+});
+
+test('a question asked after a restart is answered even when the earlier reply had already been sent', async () => {
+  const f = fixture(async (_, cursor) => completed(`answer from ${cursor}`));
+  const feed = f.open();
+  await feed.submit(alpha, alphaJid, ask('5'));
+  await feed.tick();
+  await until(async () => !await f.state.job(alpha.revision));
+  // The gateway stopped after sending, before it could close the job.
+  await f.state.enqueue(alpha.revision, '5', alphaJid);
+  const restarted = f.open();
+  await restarted.submit(alpha, alphaJid, ask('6'));
+  await until(async () => { await restarted.tick(); return !await f.state.job(alpha.revision); });
+  expect(f.wires.map(wire => wire[2])).toEqual(['answer from 5', 'answer from 6']);
+  f.socket.abort();
+});
+
+test('when the first question expires, the latest one is still awaited', async () => {
+  const f = fixture(async (_, cursor) => completed(`answer from ${cursor}`));
+  const feed = f.open();
+  await feed.submit(alpha, alphaJid, ask('5'));
+  await feed.submit(alpha, alphaJid, ask('6'));
+  (await f.state.job(alpha.revision))!.expired = true;
+  await feed.tick();
+  await until(async () => (await f.state.job(alpha.revision))?.eventId === '6');
+  await until(async () => { await feed.tick(); return !await f.state.job(alpha.revision); });
+  expect(f.wires.map(wire => wire[2])).toEqual(['answer from 6']);
   f.socket.abort();
 });
 

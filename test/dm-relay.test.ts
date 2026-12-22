@@ -24,7 +24,7 @@ function fixture(options: Partial<Parameters<typeof makeDmRelay>[0]> = {}) {
     }, ...options,
   });
   return { state, seen, run: (value: unknown, linked = account, peerPhone?: (address: string) => Promise<string | undefined>) => relay({ account: linked, event: value, signal: state.link.signal,
-    current: id => id === state.socket, submit: async (_, __, ask) => Boolean(await ask()), peerPhone, download: async () => { throw new Error('no media expected'); },
+    current: id => id === state.socket, submit: async (_, __, ask) => Boolean(await ask(() => {})), peerPhone, download: async () => { throw new Error('no media expected'); },
   }) };
 }
 
