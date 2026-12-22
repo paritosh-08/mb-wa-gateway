@@ -1,4 +1,4 @@
--- Baseline for a new, empty MediBuddy WhatsApp gateway test database.
+-- Baseline for a new, empty MB WhatsApp gateway test database.
 -- Do not re-run over a database that already has the gateway schema.
 
 -- Recorded WhatsApp text messages and write permissions.
