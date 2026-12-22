@@ -41,4 +41,6 @@ The gateway receives only `SUPABASE_URL`, its own `SUPABASE_SECRET_KEY` and `API
 
 Bots that query messages use the same **Supabase Project** integration, with read-only SQL. The token itself can change or delete the project, so do not share the connection, and write only for an install, upgrade or change the owner asked for.
 
+The one exception is the `annotations` column on `wa_messages`. Bots may write to it as part of normal work, without asking the owner each time. Update only that column on existing messages, and keep keys that other bots wrote. The database does not enforce this limit, so follow it carefully.
+
 Do not connect this database to PromptQL as a general data source. That can expose messages and unrelated tables to more people than intended.
