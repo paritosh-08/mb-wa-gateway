@@ -32,6 +32,7 @@ export type Socket = GroupSocket & {
   relayAccount?: () => string | undefined;
   relayPeerPhone?: (address: string) => Promise<string | undefined>;
   relayPresence?: RelayPresence;
+  relayReact?: (address: string, messageId: string) => Promise<unknown>;
   relaySend?: (address: string, expectedPhone: string, content: OutboundPost, authorized: () => Promise<boolean>) => Promise<unknown>;
   downloadMedia: DownloadMedia; isOnDemand: (event: MessageBatch) => boolean; classifyDisconnect: (update: unknown) => DisconnectKind;
 };
@@ -255,7 +256,7 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
       capture(session, socket, channel, event, event.type === 'notify' && !event.requestId ? 'live' : 'history', groups, dms);
       if (!feed || !dmRelay || !connected() || makeSocket.relaySendPause?.()) return;
       void dmRelay.ingress({ event, account: socket.relayAccount?.(), signal: controller.signal,
-        current: id => connected() && !makeSocket.relaySendPause?.() && socket.relayAccount?.() === id, submit: feed.submit, peerPhone: socket.relayPeerPhone, download: socket.downloadMedia,
+        current: id => connected() && !makeSocket.relaySendPause?.() && socket.relayAccount?.() === id, submit: feed.submit, peerPhone: socket.relayPeerPhone, download: socket.downloadMedia, react: socket.relayReact,
       }).then(results => {
         for (const result of results) if (result === 'posted') log('DM relay ingress: posted.', { level: 'info' });
         else if (result !== 'duplicate' && result !== 'not-authorized') log(`DM relay ingress: ${result}.`);

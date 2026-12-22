@@ -133,6 +133,13 @@ export function whatsappFactory(authDir: string, log: Logger = () => {}, relayEn
         try { await socket.sendPresenceUpdate(phase, target.data); }
         catch (error) { relayPolicy.observeError(error); throw error; }
       }),
+      // Like presence, this stops while sends are paused but does not use up the reply limit.
+      relayReact: relayPolicy && (async (peer, id) => {
+        const target = relayAddress.safeParse(peer);
+        if (!target.success || relayPolicy.status()) return;
+        try { await socket.sendMessage(target.data, { react: { text: '👀', key: { remoteJid: target.data, id, fromMe: false } } }); }
+        catch (error) { relayPolicy.observeError(error); throw error; }
+      }),
       relaySend: relayPolicy && whatsappRelaySender(relayPolicy, relayPeerPhone, (peer, content) => socket.sendMessage(peer, content)),
       fetchHistory: (...args) => socket.fetchMessageHistory(...args),
       downloadMedia: (message, signal) => downloadMediaMessage(message, 'stream', { options: { signal } }),
