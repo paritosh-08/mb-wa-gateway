@@ -4,10 +4,11 @@ Part of the [gateway install](bot.md), after [Supabase](supabase.md) is ready. T
 
 ## What to provision
 
-- **One always-on Droplet:** Start with Ubuntu 24.04 LTS, 1 shared vCPU, 2 GiB RAM and 50 GiB SSD. Check the [current price](https://www.digitalocean.com/pricing/droplets). This is a starting size, not a measured requirement.
+- **One always-on Droplet:** Start with Ubuntu 24.04 LTS, 1 shared vCPU, 1 GB RAM and 25 GB SSD. Add a 1 GB swap file that survives a reboot. Check the [current price](https://www.digitalocean.com/pricing/droplets). Memory use while WhatsApp sends the first chat history has not been measured, so watch it then.
 - **Persistent link storage:** Mount a Docker volume at `/data`. The WhatsApp link is stored in `/data/wa-auth` and must survive container replacement. Deleting the Droplet deletes a local volume. For long-term use, offer encrypted off-host backups. Never start a second recorder to test a restore.
 - **Restricted network access:** Follow the [firewall rules](#https-and-firewall) below. Allow outbound access to WhatsApp, Supabase, the image registry and the certificate provider.
-- **Monitoring:** Watch CPU, memory and disk. `/health` shows that the gateway is running and can write to its link storage. Use the [status API](../docs/gateway-api.md#get-apiv1status) for the link and recording failures.
+- **More memory if needed:** If memory runs low, swap stays in use or the gateway is killed for lack of memory, move to 2 GB RAM with a CPU and RAM only resize. Agree the cost and a short pause in recording with the owner first, because the Droplet must be powered off. Do not resize the disk, because it cannot be made smaller again.
+- **Monitoring:** Watch CPU, memory, swap and disk. `/health` shows that the gateway is running and can write to its link storage. Use the [status API](../docs/gateway-api.md#get-apiv1status) for the link and recording failures.
 
 A block storage volume helps if the link must move to a replacement Droplet. A reserved IP helps if the address must survive replacement, but does not change the outbound IP by itself.
 
