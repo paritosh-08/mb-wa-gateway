@@ -14,7 +14,7 @@ const packet = (id: string, peer = alice.peer, message: unknown = { conversation
 });
 const event = (...messages: unknown[]) => ({ type: 'notify', messages });
 function fixture(options: Partial<Parameters<typeof makeDmRelay>[0]> = {}) {
-  const seen: unknown[][] = [], claimed = new Set<string>();
+  const seen: unknown[][] = [], reacted: unknown[][] = [], claimed = new Set<string>();
   const state = { entries: [alice, bob], time: stamp, socket: account, link: new AbortController() };
   const relay = makeDmRelay({ readBindings: () => state.entries, now: () => state.time,
     claim: async key => { if (claimed.has(key)) return false; claimed.add(key); return true; },
@@ -23,8 +23,9 @@ function fixture(options: Partial<Parameters<typeof makeDmRelay>[0]> = {}) {
       return { kind: 'accepted', handle: { botId: route.botId, eventId: String(seen.length) } };
     }, ...options,
   });
-  return { state, seen, run: (value: unknown, linked = account, peerPhone?: (address: string) => Promise<string | undefined>) => relay({ account: linked, event: value, signal: state.link.signal,
+  return { state, seen, reacted, run: (value: unknown, linked = account, peerPhone?: (address: string) => Promise<string | undefined>) => relay({ account: linked, event: value, signal: state.link.signal,
     current: id => id === state.socket, submit: async (_, __, ask) => Boolean(await ask(() => {})), peerPhone, download: async () => { throw new Error('no media expected'); },
+    react: async (...args) => { reacted.push(args); throw new Error('reaction failed'); },
   }) };
 }
 
@@ -38,6 +39,18 @@ test('reads unmentioned opted-in traffic within exact account and DM; siblings c
   expect(await f.run(event(lid))).toEqual(['duplicate']);
   expect(await f.run(event({ ...lid, key: { ...lid.key, id: 'verified' } }))).toEqual(['posted']);
   expect(f.seen.at(-1)).toEqual([alice.botId, 'text-same']);
+});
+
+test('reacts once to each message the bot accepted, and a failed reaction does not stop the relay', async () => {
+  const f = fixture();
+  expect(await f.run(event(packet('one'), packet('two'), packet('other', '+15550100109')))).toEqual(['posted', 'posted']);
+  expect(await f.run(event(packet('one')))).toEqual(['duplicate']);
+  await Bun.sleep(0);
+  expect(f.reacted).toEqual([['15550100101@s.whatsapp.net', 'one'], ['15550100101@s.whatsapp.net', 'two']]);
+  const rejected = fixture({ ask: async () => ({ kind: 'rejected' }) });
+  expect(await rejected.run(event(packet('one')))).toEqual(['ask-rejected']);
+  await Bun.sleep(0);
+  expect(rejected.reacted).toEqual([]);
 });
 
 test('unregistered, unverified alias, self, own, group, historical and contentless packets never reach the service', async () => {

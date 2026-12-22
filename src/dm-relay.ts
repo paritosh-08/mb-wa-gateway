@@ -56,6 +56,7 @@ type Source = {
   current: (account: string) => boolean;
   peerPhone?: (address: string) => Promise<string | undefined>;
   download: DownloadMedia;
+  react?: (address: string, messageId: string) => Promise<unknown>;
 };
 type State = 'not-authorized' | 'busy' | 'duplicate' | 'claim-failed' | 'ask-rejected' | 'delivery-unknown' | 'posted';
 type Options = {
@@ -129,6 +130,9 @@ export function makeDmRelay({ readBindings, claim, ask, now = Date.now, log = ()
         if (outcome?.kind === 'rejected') state = 'ask-rejected';
         if (outcome?.kind !== 'accepted' || outcome.handle.botId !== initial.botId) return undefined;
         state = 'posted';
+        // Never hold up the relay for a reaction.
+        void (async () => { if (source.react && await authorizedPeer()) await source.react(address, messageId); })()
+          .catch(() => log('DM relay could not react to a message.'));
         return outcome.handle.eventId;
       });
     } catch { /* Do not retry even if acknowledgement was lost. */ }
