@@ -63,7 +63,7 @@ The browser recorder uses the same management API and bearer token authenticatio
 
 GitHub Actions runs the typecheck, synthetic tests, and a Docker build of `gateway-api` on pull requests and pushes to `main`. These checks do not publish or need WhatsApp or Supabase credentials.
 
-For a release, push a SemVer Git tag such as `v0.1.0` or `v0.1.0-rc.1` on a reviewed commit from `main`. After checks pass, GitHub Actions publishes the API-only image to `ghcr.io/paritosh-08/mb-wa-gateway` for Linux AMD64 and ARM64. Pull a specific version such as `ghcr.io/paritosh-08/mb-wa-gateway:0.1.0` for a deployment you can reproduce. Stable releases also update `latest`; prereleases publish the version tag only. Publishing does not deploy the gateway. Leave the package private and grant package access to the accounts that need to pull it. The local fixture and browser recorder images are built locally, not published by this workflow.
+For a release, push a SemVer Git tag such as `v0.1.0` or `v0.1.0-rc.1` on a reviewed commit from `main`. After checks pass, GitHub Actions publishes the API-only image to `ghcr.io/paritosh-08/mb-wa-gateway` for Linux AMD64 and ARM64. Pull a specific version such as `ghcr.io/paritosh-08/mb-wa-gateway:0.1.0` for a deployment you can reproduce. Stable releases also update `latest`; prereleases publish the version tag only. Publishing does not deploy the gateway. The package is public, so pulling it needs no sign-in. The local fixture and browser recorder images are built locally, not published by this workflow.
 
 ## Development checks
 

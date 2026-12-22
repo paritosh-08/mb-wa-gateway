@@ -1,36 +1,79 @@
-# DigitalOcean deployment checklist
+# Deploy on DigitalOcean
 
-Run this phase from the [install bot](bot.md) after Supabase preflight and migrations pass. Use the current project's connected DigitalOcean integration against `https://api.digitalocean.com`. The bot provisions and configures the Droplet. No human laptop or SSH session is part of the normal flow.
+Part of the [gateway install](bot.md), after [Supabase](supabase.md) is ready. The bot does the deployment; the owner should not need a laptop or SSH session.
 
-## Provision the baseline
+## What to provision
 
-- [ ] **One always-on Basic Droplet.** Start with Ubuntu 24.04 LTS, 1 shared vCPU, 2 GiB RAM, and 50 GiB SSD. The [published price](https://www.digitalocean.com/pricing/droplets) for this size is $12/month before backups and Supabase. This is a starting size, not a measured capacity requirement. Watch CPU and memory during pairing, history import, and attachment processing before resizing.
-- [ ] **Cloud Firewall and approved SSH keys.** Restrict SSH to approved sources. Never expose port 3000 directly. Bind it to loopback and put trusted HTTPS ingress in front of it. Use a private route where the PromptQL integration can reach it, or restricted HTTPS ingress. Allow outbound access to WhatsApp, Supabase and the image registry.
-- [ ] **Persistent link storage.** Use a protected Docker volume mounted at `/data`; the gateway stores the link in `/data/wa-auth`. The volume survives container replacement and a Droplet reboot, not deletion of the Droplet. For a host directory, follow the [ownership and permission rules](../docs/gateway-api.md#running-the-api). Run only one gateway against the link. Before production, configure an encrypted off-host backup and test restoring it without starting a second live recorder.
-- [ ] **Monitoring and alerts.** Enable [Droplet monitoring](https://docs.digitalocean.com/products/monitoring/) for CPU, RAM and disk. `/health` checks only process liveness. Use the authenticated [status API](../docs/gateway-api.md#get-apiv1status) for link state, failed writes, media failures and queue skips. Keep a record outside the process if historical counters are needed.
+- **One always-on Droplet:** Start with Ubuntu 24.04 LTS, 1 shared vCPU, 2 GiB RAM and 50 GiB SSD. Check the [current price](https://www.digitalocean.com/pricing/droplets) and tell the owner. This is a starting size, not a measured requirement.
+- **Persistent link storage:** Mount a Docker volume at `/data`. The WhatsApp link is stored in `/data/wa-auth` and must survive container replacement. Deleting the Droplet deletes a local volume. Before production, set up encrypted off-host backups and test a restore without starting a second recorder.
+- **Restricted network access:** Follow the [firewall rules](#https-and-firewall) below. Allow outbound access to WhatsApp, Supabase, the image registry and the certificate provider.
+- **Monitoring:** Watch CPU, memory and disk. `/health` only shows that the process is alive; use the [status API](../docs/gateway-api.md#get-apiv1status) for the link and recording failures.
 
-### Optional resources
+A block storage volume helps if the link must move to a replacement Droplet. A reserved IP helps if the address must survive replacement, but does not change the outbound IP by itself.
 
-- **Same-region Block Storage Volume:** Use one if you need to reattach the session disk to a replacement Droplet.
-- **Reserved IPv4:** Use one if the inbound IP needs to survive Droplet replacement. A Reserved IP alone does not change the outbound source IP. If the outbound IP must stay fixed, [configure and verify outbound routing](https://docs.digitalocean.com/products/networking/reserved-ips/how-to/outbound-traffic/) separately.
+Do not add a load balancer, managed database or Spaces: Supabase holds the archive. Do not use App Platform, because its [temporary filesystem](https://docs.digitalocean.com/products/app-platform/details/limits/) would lose the WhatsApp link.
 
-Do not provision a load balancer, DigitalOcean Managed Database, or Spaces for this baseline; Supabase holds the archive and private attachments. Do not use App Platform: its [container filesystem is temporary and does not support volumes](https://docs.digitalocean.com/products/app-platform/details/limits/), so this image would lose its saved WhatsApp link when replaced.
+## Prepare the server
 
-## Provision and deploy
+The DigitalOcean API cannot run commands inside a Droplet, so plan how the bot will reach it before creating it. Use a dedicated SSH key and verify the server's host key through a trusted channel. Apply the firewall from the start. If you use first-boot user data, keep secrets out of it. An `active` Droplet may still be setting up, so check that setup has finished.
 
-1. **Reconcile cloud resources.** Use the [DigitalOcean API](https://docs.digitalocean.com/reference/api/digitalocean/) to look up the agreed project, existing Droplets and firewalls, allowed region, available size/image and approved SSH key IDs. Identify this deployment by the agreed project/environment and stable resource name or tag. Reuse resources only when their ownership and settings match. After billable approval, use `POST /v2/droplets` for a new Droplet, record the returned ID, assign it to the approved project if needed, and poll `GET /v2/droplets/{id}` until active. Create or update the firewall within the approved policy and confirm it covers the Droplet. On an unclear result, reconcile by ID or exact project and tag; never create a second Droplet blindly.
-2. **Configure the host through an approved automation path.** Use an approved host runner, or SSH from the install bot's VM with a scoped credential and a verified host key. Confirm the chosen route before provisioning. The DigitalOcean control API cannot execute commands inside the guest. If using [cloud-init](https://docs.digitalocean.com/products/droplets/how-to/provide-user-data/), use it only for non-secret bootstrap such as Docker setup; never put keys, tokens or passwords in user data. `active` is not proof that bootstrap finished. Check host access, bootstrap completion and Docker before deployment. If no approved access path exists, stop rather than broadening the firewall or leaving host-key checks disabled.
-3. **Pull the approved image digest.** The registry is `ghcr.io/paritosh-08/mb-wa-gateway`. If private, authenticate the deployment runner with an approved read-only package credential. Do not change package visibility to make an install work. Verify the image is the intended release for this host; record the digest before starting. Do not use `latest` or let an unattended pull upgrade the gateway.
-4. **Configure and start one recorder.** Deliver runtime secrets through the approved secret path into a root-owned `0600` environment file on the Droplet. Use `API_ACCESS_TOKEN` unique to this installation and the two Supabase runtime settings from [the previous phase](supabase.md). Keep `RELAY_MCP_URL` and `RELAY_DATA_ENCRYPTION_KEY` unset unless the relay has been separately approved. Do not put registry credentials in the runtime environment. Use the following Docker setup with the approved image digest exported as `GATEWAY_IMAGE`; use a dedicated container, file, and volume for this deployment. For upgrades, stop the prior container before starting its replacement, keeping the same volume.
+Write the runtime settings directly to an environment file owned by root with mode `0600`. Do not send them through command arguments or print them.
 
-   ```sh
-   docker run -d --name mb-wa-gateway --init --restart unless-stopped \
-     --env-file /etc/mb-wa-gateway.env \
-     --publish 127.0.0.1:3000:3000 \
-     --mount type=volume,source=mb-wa-gateway-auth,target=/data \
-     "${GATEWAY_IMAGE:?set the approved registry image by digest}"
-   ```
+## Run the gateway
 
-5. **Verify deployment before linking.** Check the volume is mounted to `/data` and writable by the container user; `/health` cannot prove this. Verify the container image digest, loopback-only binding, HTTPS certificate and approved ingress, and that another live recorder is not running for this link. Avoid dumping the container environment in diagnostics. Continue to [gateway integration and checks](gateway.md) only once the project's requests can reach that route.
+The repository and image are public, so no GitHub or registry sign-in is needed. To find the image:
 
-For rollback, stop the broken container first. Preserve the authorized database and the protected auth volume. Restore the previously verified digest only if it is compatible with the installed schema and link state. Do not re-enable a revoked link or automatically revert migrations, wipe state, delete a Droplet or open firewall ports wider to recover.
+1. Look up the versions in the [repository tags](https://github.com/paritosh-08/mb-wa-gateway/tags). Choose the newest stable version. If there is none, use the newest prerelease and tell the owner.
+2. Pull `ghcr.io/paritosh-08/mb-wa-gateway:<version>`. The image tag has no leading `v`: Git tag `v0.1.0` is image tag `0.1.0`. If the image is missing, check whether the [release build](https://github.com/paritosh-08/mb-wa-gateway/actions/workflows/release.yml) finished.
+3. Check that the image's revision label matches the Git tag's commit, then record its digest.
+
+Do not rely on the `latest` image tag. It exists only after a stable release and can change. Run the image by digest, with `GATEWAY_IMAGE` set to `ghcr.io/paritosh-08/mb-wa-gateway@sha256:<digest>`:
+
+```sh
+docker run -d --name mb-wa-gateway --init --restart unless-stopped \
+  --env-file /etc/mb-wa-gateway.env \
+  --publish 127.0.0.1:3000:3000 \
+  --mount type=volume,source=mb-wa-gateway-auth,target=/data \
+  "${GATEWAY_IMAGE:?set the approved registry image by digest}"
+```
+
+The environment file needs `API_ACCESS_TOKEN`, `SUPABASE_URL` and `SUPABASE_SECRET_KEY`. Leave `RELAY_MCP_URL` and `RELAY_DATA_ENCRYPTION_KEY` unset unless the relay was approved. If you mount a host directory instead of a volume, follow the [ownership rules](../docs/gateway-api.md#running-the-api).
+
+Never run two gateways against the same WhatsApp link, including during an upgrade.
+
+## HTTPS and firewall
+
+The gateway has no TLS of its own. Put a reverse proxy such as [Caddy](https://caddyserver.com/docs/) in front of it, with a publicly trusted certificate that renews automatically. A self-signed certificate is not enough.
+
+A hostname is simplest. If the owner has none, Let's Encrypt can issue a certificate for the Droplet's IP address. For that setup:
+
+- Use the short-lived certificate profile. It lasts about six days, so renewal must be reliable.
+- Use a recent Caddy release. The version packaged with Ubuntu 24.04 is too old; 2.11.9 worked in testing.
+- Set the IP as the default server name, because clients do not send one when connecting to an IP.
+
+| Port | Allow from |
+| --- | --- |
+| 22 | The bot's working environment |
+| 80 | Anywhere, if certificates use the HTTP challenge. Needed for renewals too |
+| 443 | PromptQL and the bot's working environment |
+| 3000 | Nobody; keep it on loopback |
+
+With port 443 restricted, certificate checks must use port 80, so turn off the TLS challenge. Find the outbound addresses for this project instead of copying them from another install. They can change, so check them first if a working connection starts to time out. Do not open port 443 to everyone to work around it.
+
+Set up a regular check that alerts the owner privately if HTTPS fails or the certificate is close to expiry without being renewed. IP certificate issue has been tested; automatic renewal has not been observed yet.
+
+## Verify before linking
+
+- The running image has the approved digest, and only one gateway uses this link storage.
+- `/data` is mounted and writable by the container user. `/health` does not check this.
+- Port 3000 is not reachable from outside.
+- HTTPS works with certificate checks on from every approved source.
+- The certificate check is active and its alert path has been tested.
+
+Then [connect the gateway](gateway.md).
+
+## Upgrade and roll back
+
+Find the new version [the same way](#run-the-gateway). Compare it with the running version for schema or setting changes, and agree on a short recording gap. Stop the old container before starting the new one with the same volume and settings. Keep the old container stopped, with automatic restart off, until the new one is stable. Confirm that the gateway reconnects without a new pairing code and records a new message.
+
+If it fails, stop the new container before starting the old one. Roll back only if the old version works with the current schema and link state. If WhatsApp reports the link as revoked or replaced, investigate instead of rolling back. Do not revert migrations, delete saved state or open the firewall to recover.
