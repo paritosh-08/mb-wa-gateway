@@ -1,19 +1,40 @@
-# Connect and verify the gateway in PromptQL
+# Connect and verify the gateway
 
-Run this phase from the [install bot](bot.md) after DigitalOcean is ready. Connect the management API only in the PromptQL project resolved at preflight. The [gateway API reference](../docs/gateway-api.md) is the source for routes and payloads.
+Part of the [gateway install](bot.md), after [deployment](do_deploy.md). The [gateway API reference](../docs/gateway-api.md) covers routes, payloads and errors.
 
 ## Connect the management API
 
-1. Look for an existing gateway provider in the current project with the exact approved HTTPS origin. Match the deployment and the intended operators before reusing it. Leave providers for other installations alone.
-2. If a provider must be created, follow PromptQL's **Custom Integrations** connection flow. Explain that access can pair and unlink the phone, request history, and manage an enabled DM relay. Confirm who should be able to use it before creating it. Prefer personal access for a single operator or explicitly approved restricted sharing for an operator group. Do not make a write-capable gateway token available to the whole project by default.
-3. Configure the REST provider with the exact gateway HTTPS origin and API-key authentication. Use the credential rule `[{"header":"Authorization","prefix":"Bearer "}]` to inject the deployment's `API_ACCESS_TOKEN`. Use the secure connection flow for that value, never a literal `value` header or a token in chat, Git, deployment notes, URL parameters, or approval text. Require explicit approval for link, unlink, history, relay mutations, and pairing-code retrieval. Do not grant a blanket auto-approval that also covers sensitive routes. If the available connection flow cannot preserve that boundary, stop and report it.
-4. Verify the request from the target project, not just from the Droplet. `GET /health` should return `200`. `GET /api/v1/status` without a token should return `401`; the same route called with `run_http(integration=<approved provider ID>)` should return `200`, `hosted: true` and the expected connection state. A fresh install without a saved link should be `idle`. A failed HTTPS, routing or authorization check is a blocker; do not disable TLS checks or point the integration to another deployment to make it pass. Record the provider ID and verified state. This connection manages the gateway; it does not grant access to Supabase rows or media.
+Look for an existing integration with this gateway's exact HTTPS address. If there is none, prompt the user to set one up:
+
+- It sends `Authorization: Bearer <API_ACCESS_TOKEN>` to the gateway's HTTPS address.
+- The user enters the token through the secure connection form. Tell them where to find it; never ask for it in chat.
+- Access is limited to the approved operators. This token can link and unlink the phone, request history and manage the relay, so do not share it with the whole project.
+- Linking, unlinking, history requests, relay changes and pairing-code access need explicit approval. Do not approve them in bulk along with status checks. If the connection cannot keep that separation, stop and tell the owner.
+
+Verify from this PromptQL project, not only from the server:
+
+- `GET /health` returns `200`.
+- `GET /api/v1/status` returns `401` without the token.
+- The same call through the integration returns `200`, `hosted: true` and the expected connection state. A fresh install is `idle`.
+
+Fix HTTPS, network or access failures before continuing. Do not turn off certificate checks or point the integration at another deployment. If the gateway's address changes, update the integration and check again.
+
+This integration manages the gateway. It does not give access to recorded messages.
 
 ## Pair and verify recording
 
-1. Ask for explicit authorization before linking. WhatsApp can send previously existing chats on initial sync; use a spare test account with only test data for a staging smoke. Use the [link and pairing routes](../docs/gateway-api.md#post-apiv1connectionlink) with `cloudCapture: true` after authorization. The phone operator must enter the code on the device. Use a secure channel available only to the authorized operator and do not retrieve a code via a tool that records its response in logs. `202` means pairing started. Wait for authenticated status to report `connected`.
-2. Send a test DM and a supported test attachment from a spare peer. In the approved test Supabase project, verify the rows and the presence of the private object without reporting their contents or sharing a link. Check history only against data WhatsApp has actually delivered. Inspect write failures, media failures and queue skips through status.
-3. Replace or restart the single test container without unlinking and retain the same auth volume and Supabase project. Check that it reconnects without a new code, then send another test message and confirm it was recorded. Verify replay did not duplicate stored rows. Never run two recorders on one saved link.
-4. For a disposable test, unlink and confirm the phone no longer lists the device. Unlink does not delete archived rows or private objects. Retire only explicitly approved test resources and credentials. Do not repoint the test gateway at a production database or promote its saved link.
+Provide the [app](app.md) first. After explicit approval, the owner enters their number there, reads the code and enters it on their phone. The bot must not fetch or relay the code. WhatsApp may send existing chats as soon as the number is linked.
 
-Report **installed, unpaired**, **linked and recording verified** only after the capture checks pass. Otherwise report the precise blocked or unrun check. Claim reconnect separately only when checked. If the optional [DM relay](../docs/mcp-dm-relay.md) is requested, first complete recorder verification. Use the MCP endpoint for this same PromptQL project and follow the separate per-DM approval and scoped credential flow. Relay setup never replaces the gateway management integration.
+Then check:
+
+1. **Connection:** Status reaches `connected`.
+2. **Recording:** A new message and a supported attachment from a spare contact are stored, and the attachment is private. Report only the result, never the content. Check status for write failures, media failures and skipped files.
+3. **Recovery:** After restarting or replacing the container with the same volume, the gateway reconnects without a new code, records another message and creates no duplicates.
+
+Only WhatsApp decides how much history it sends, so do not promise a complete archive.
+
+Report **installed, unpaired** until a number is linked. Report **linked and recording verified** only after the recording check passes. State separately whether recovery was tested.
+
+To retire a test, unlink it and confirm that the device is gone from the phone. Unlinking does not delete stored messages or files. Remove only the test resources the owner approves, and never reuse a test link or database for production.
+
+If the user wants the [DM relay](../docs/mcp-dm-relay.md), finish these checks first and follow its separate approval steps.

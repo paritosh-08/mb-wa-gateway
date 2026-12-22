@@ -1,11 +1,28 @@
 # Prepare Supabase
 
-Run this phase from the [install bot](bot.md). Use the [Supabase Management API](https://supabase.com/docs/reference/api/introduction) through a connected integration in the current PromptQL project. The built-in Supabase REST integration targets an existing project's data API; it cannot provision the project or apply SQL migrations.
+Part of the [gateway install](bot.md). The gateway stores messages in Postgres and attachments in a private bucket. This stage needs Supabase account access that can manage projects and run SQL; access to one project's data API is not enough.
 
-1. **Select the exact project.** Read the authorized organization and project list using `GET /v1/organizations` and `GET /v1/projects` on `https://api.supabase.com`. Use `GET /v1/projects/{ref}` to verify the organization, ref, and readiness. For a new approved project, create it in the agreed organization and region, passing any required password through the approved secret path. Poll until the project is ready. Record its ref and HTTPS API origin. After a failed or ambiguous create, list and reconcile before retrying.
-2. **Classify the schema before applying SQL.** Check the Supabase Storage catalog and `service_role`, the expected gateway tables and view, `wa-media`, and the relay schema and version if present. Use catalog queries and avoid reading message rows. Identify the state as fresh, an exact known installed version, or inconsistent. Stop on partial or unexpected state. Back up an existing installation before applying an approved migration.
-3. **Migrate only what is missing.** For a fresh project, use the [release's migrations](../supabase/migrations) in filename order. Use the lock and fresh-schema checks in [the migration runner](../docker/migrate.sh) as the SQL preflight, rechecking inside the same transaction. Also reject preexisting relay objects before creating a fresh schema for a relay-capable release. Through the [Management API SQL endpoint](https://supabase.com/docs/reference/api/v1-run-a-query), submit one reviewed transaction: start the transaction, run the SQL preflight, append the actual SQL file contents, notify PostgREST to reload its schema, and commit. Send an object whose `query` field contains the SQL; do not send `psql` meta-commands (`\i`) or the shell script itself. This endpoint is beta: if it is unavailable or cannot run the transaction as a unit, stop for an approved transactional runner. Do not fall back to separate migration calls. For an existing recorder-only schema, follow the [additive relay migration procedure](../docs/mcp-dm-relay.md#set-up-the-gateway-once) only when the state matches that upgrade; never replay the baseline. After any error or unclear response, read the catalog before deciding whether to retry.
-4. **Verify.** Check the expected tables, view, and storage policy. Confirm the `wa-media` bucket is private and the expected versioned relay functions exist for releases with the relay migration. Private archive access is not part of installing the gateway. Do not expose the bucket, relax row-level security, or grant project members the backend key.
-5. **Hand off the runtime configuration.** The gateway gets `SUPABASE_URL=https://<approved-ref>.supabase.co` and a dedicated backend `SUPABASE_SECRET_KEY` beginning with `sb_secret_`. Send the key only via the approved secret store and Droplet delivery path. A publishable key or legacy JWT is not accepted by the gateway. Management credentials and any database connection URI stay with the install-time tooling and are never passed to the runtime. If you cannot retrieve or stage the key without printing it or sending it in an approval payload or chat, stop and request access to the secure secret path.
+## Choose the project
 
-Output to the next phase: the verified project ref and API origin, the migration state, `wa-media` privacy confirmation, and the secret reference. Do not output the key.
+Use the exact organization and project the owner approved, or create a new one in the agreed region. Wait until it is ready. If a create request fails or times out, check whether the project exists before trying again.
+
+## Apply the schema
+
+Inspect the database catalog first, without reading message rows. Continue only if the schema is empty or matches a known release. Stop on a partial or unexpected schema.
+
+- **Fresh project:** Apply all of the release's [migrations](../supabase/migrations) in filename order, in one transaction. Include the lock and safety checks from the [migration runner](../docker/migrate.sh), and also check that no relay objects exist. Reload the PostgREST schema afterwards.
+- **Existing installation:** Back it up and apply only the missing migration. Never replay the baseline. See the [relay guide](../docs/mcp-dm-relay.md#set-up-the-gateway-once) for adding the relay schema to an older installation.
+
+If the available SQL access cannot run everything as one transaction, stop instead of applying the files separately. After an error or unclear response, inspect the catalog before retrying.
+
+Verify the expected tables, view and storage policy, and that the `wa-media` bucket is private. Keep row-level security on.
+
+## Prepare credentials
+
+- **Gateway:** Create a dedicated backend secret key beginning with `sb_secret_`. Publishable keys and legacy JWT keys do not work.
+- **App:** Create a separate backend secret key, so either one can be revoked without affecting the other. It has more access than the app needs, so the [app](app.md) must keep it on its server and allow only reads.
+- **Gateway API:** Generate a unique `API_ACCESS_TOKEN` that meets the [API requirements](../docs/gateway-api.md#running-the-api). Keep it in a secret store, such as Supabase Vault, where the owner can get it for the connection form.
+
+The gateway receives only `SUPABASE_URL`, its own `SUPABASE_SECRET_KEY` and `API_ACCESS_TOKEN`. Never give it account management credentials or a database connection URI.
+
+Do not connect this database to PromptQL as a general data source. That can expose messages and unrelated tables to more people than intended.
