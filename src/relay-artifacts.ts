@@ -11,22 +11,39 @@ const textBlock = z.object({ type: z.literal('text'), text: z.string() });
 const dataBlock = z.object({ type: z.enum(['image', 'audio']), data: z.string(), mimeType: z.string() });
 const resource = z.object({ type: z.literal('resource'), resource: z.object({ text: z.string().optional(), blob: z.string().optional(), mimeType: z.string().optional() }) });
 const block = z.discriminatedUnion('type', [textBlock, dataBlock, resource]);
-const extensions = new Map(Object.entries({ 'text/plain': 'txt', 'text/markdown': 'md', 'text/csv': 'csv', 'application/json': 'json', 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/octet-stream': 'bin', 'text/html': 'html', 'audio/mpeg': 'mp3', 'audio/ogg': 'ogg' }));
-const maxBytes = 2 * 1024 * 1024;
+// Any type is sent. This only picks the file name's ending, so the phone knows how to open it.
+const extensions = new Map(Object.entries({ 'text/plain': 'txt', 'text/markdown': 'md', 'text/csv': 'csv', 'text/html': 'html', 'text/x-python': 'py',
+  'application/json': 'json', 'application/pdf': 'pdf', 'application/zip': 'zip', 'application/gzip': 'gz', 'application/msword': 'doc', 'application/vnd.ms-excel': 'xls',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/svg+xml': 'svg', 'image/heic': 'heic',
+  'audio/mpeg': 'mp3', 'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/mp4': 'm4a', 'audio/aac': 'aac',
+  'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov', 'video/3gpp': '3gp' }));
+// Each file is its own WhatsApp send, and the relay allows 10 sends a minute.
+const maxFiles = 8;
+const maxBytes = 10 * 1024 * 1024;
 export type OutboundPost = { text: string; files: readonly { bytes: Buffer; fileName: string; mimeType: string }[] };
 
 function decode(raw: unknown, limit: number) {
   const one = block.safeParse(raw).data;
-  if (!one) return undefined;
-  const mime = (one.type === 'resource' ? one.resource.mimeType : one.type === 'text' ? 'text/plain' : one.mimeType)?.split(';')[0]?.toLowerCase().trim() ?? 'application/octet-stream';
-  const ext = extensions.get(mime);
-  if (!ext) return undefined;
+  if (!one) return 'unreadable';
+  const named = (one.type === 'resource' ? one.resource.mimeType : one.type === 'text' ? 'text/plain' : one.mimeType)?.split(';')[0]?.toLowerCase().trim() ?? '';
+  const mime = /^[\w.+-]+\/[\w.+-]+$/.test(named) ? named : 'application/octet-stream';
   const text = one.type === 'text' ? one.text : one.type === 'resource' ? one.resource.text : undefined;
-  if (text !== undefined) return Buffer.byteLength(text) <= limit && text.length ? { bytes: Buffer.from(text), mime, ext } : undefined;
+  if (text) return Buffer.byteLength(text) <= limit ? { bytes: Buffer.from(text), mime } : 'too_large';
   const b64 = one.type === 'resource' ? one.resource.blob : one.type === 'text' ? undefined : one.data;
-  if (!b64 || b64.length > Math.ceil(limit / 3) * 4 || b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) return undefined;
+  if (!b64) return 'unreadable';
+  if (b64.length > Math.ceil(limit / 3) * 4) return 'too_large';
   const bytes = Buffer.from(b64, 'base64');
-  return bytes.length && bytes.length <= limit && bytes.toString('base64') === b64 ? { bytes, mime, ext } : undefined;
+  if (!bytes.length || bytes.toString('base64') !== b64) return 'unreadable';
+  return bytes.length <= limit ? { bytes, mime } : 'too_large';
+}
+
+function fileName(id: string, mime: string) {
+  const ext = extensions.get(mime);
+  // The identifier can already be a file name, such as clip.mp4.
+  if (ext ? id.toLowerCase().endsWith(`.${ext}`) : /\.[A-Za-z0-9]{1,5}$/.test(id)) return id;
+  return `artifact-${id}.${ext ?? 'bin'}`;
 }
 
 // Resolve exact inline identifiers to an artifact ID and version, put message text on the first
@@ -58,9 +75,9 @@ export function makeRelayArtifacts(call: ReturnType<typeof makePromptqlMcpCall>,
     if (!ids.size) return { text: whatsappText(text), files: [] };
     // A file saved more than once in a run is listed each time. The last one is the newest.
     const cited = new Map(artifacts.flatMap(raw => { const value = meta.safeParse(raw).data; return value ? [[value.identifier, value.artifact_reference] as const] : []; }));
-    const wanted = [...ids].slice(0, 3);
+    const wanted = [...ids].slice(0, maxFiles);
     const fallback = wanted.every(id => cited.has(id)) || signal.aborted ? undefined : await listed(signal);
-    const skip = (reason: 'limit' | 'not_found' | 'download' | 'unsupported_or_too_large') => log(`DM relay left out a reply attachment (${reason}).`);
+    const skip = (reason: 'limit' | 'not_found' | 'download' | 'too_large' | 'unreadable') => log(`DM relay left out a reply attachment (${reason}).`);
     if (ids.size > wanted.length) skip('limit');
     const files: OutboundPost['files'][number][] = [];
     let left = maxBytes;
@@ -72,9 +89,9 @@ export function makeRelayArtifacts(call: ReturnType<typeof makePromptqlMcpCall>,
       const content = z.tuple([z.unknown()]).safeParse(got.result?.content);
       if (got.result?.isError || !content.success) { skip('download'); continue; }
       const payload = decode(content.data[0], left);
-      if (!payload) { skip('unsupported_or_too_large'); continue; }
+      if (typeof payload === 'string') { skip(payload); continue; }
       left -= payload.bytes.length;
-      files.push({ bytes: payload.bytes, mimeType: payload.mime, fileName: `artifact-${id}.${payload.ext}` });
+      files.push({ bytes: payload.bytes, mimeType: payload.mime, fileName: fileName(id, payload.mime) });
     }
     const missing = ids.size - files.length;
     const notice = missing ? `(${missing} ${missing === 1 ? 'attachment could' : 'attachments could'} not be sent.)` : '';
