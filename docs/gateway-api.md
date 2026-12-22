@@ -6,7 +6,7 @@ The gateway manages one linked WhatsApp device. The API controls the link, reque
 
 The Docker target `gateway-api` runs without the browser page and listens on port `3000` by default. Set `SUPABASE_URL` and `SUPABASE_SECRET_KEY` to the authorized Supabase project. Keep the service behind trusted HTTPS ingress. Persist `/data/wa-auth` and run only one gateway against that link.
 
-The image runs as UID/GID `1000:1000`. For a new Docker-managed volume, mount it at `/data`; the gateway can create its `wa-auth` directory there. If you mount a host directory directly at `/data/wa-auth`, make it writable only by UID/GID `1000:1000` (for example, ownership `1000:1000` and mode `0700`). Check this before pairing. `/health` can succeed even if the auth directory is not writable. For upgrades, preserve the existing volume and the path to the saved credentials; do not change the mount point without checking its contents.
+The image runs as UID/GID `1000:1000`. For a new Docker-managed volume, mount it at `/data`; the gateway can create its `wa-auth` directory there. If you mount a host directory directly at `/data/wa-auth`, make it writable only by UID/GID `1000:1000` (for example, ownership `1000:1000` and mode `0700`). Check this before pairing: `/health` returns `503` if the auth directory is not writable. For upgrades, preserve the existing volume and the path to the saved credentials; do not change the mount point without checking its contents.
 
 Set a different private `API_ACCESS_TOKEN` on each local or deployed instance. The server accepts 32 to 256 ASCII letters, digits, underscores or hyphens. `openssl rand -hex 32` generates a suitable value. If upgrading from the old token settings, set `API_ACCESS_TOKEN` in place of `GATEWAY_ADMIN_TOKEN` on deployments or `ADMIN_PASSWORD` locally. The change to API authentication alone needs no migration or new WhatsApp link. The optional relay has its own [deployment settings and install-time migration](mcp-dm-relay.md#set-up-the-gateway-once).
 
@@ -39,7 +39,7 @@ Log lines never contain phone numbers, chat IDs, names, message content, pairing
 
 | Method and path | Success | Purpose |
 | --- | --- | --- |
-| [`GET /health`](#get-health) | `200` | Check process liveness. |
+| [`GET /health`](#get-health) | `200` | Check that the gateway is running and can write to its link storage. |
 | [`GET /`](#get--local-browser-page) | `200` | Open the optional local browser page. |
 | [`GET /api/v1/openapi.json`](#get-apiv1openapijson) | `200` | Read the OpenAPI description of this deployment. |
 | [`GET /api/v1/status`](#get-apiv1status) | `200` | Read recorder status and counters. |
@@ -56,7 +56,7 @@ Log lines never contain phone numbers, chat IDs, names, message content, pairing
 
 ### `GET /health`
 
-No request body or authentication. Returns `200` with `{"status":"ok"}`. It confirms only that the process responds. It does not check WhatsApp, Supabase, or relay readiness.
+No request body or authentication. Returns `200` with `{"status":"ok"}` when the process responds and can write to its auth directory. Each request creates that directory if needed, then writes and removes a small temporary file. If that fails, it returns `503` with reason `storage_not_writable`: check that the volume is mounted, owned by UID/GID `1000:1000` and not full. It does not check WhatsApp, Supabase, or relay readiness.
 
 ### `GET /` (local browser page)
 
@@ -121,7 +121,7 @@ For relay requests, `account` and `peer` are distinct phone numbers, not WhatsAp
 | --- | --- | --- |
 | `account` | string | Phone number of the linked WhatsApp account, including its country code. |
 | `peer` | string | The other person's phone number, including its country code. |
-| `botId` | UUID string | The existing private, roomless PromptQL bot assigned to this DM. |
+| `botId` | UUID string | The existing private PromptQL bot assigned to this DM. |
 | `serviceAccountId` | UUID string | The PromptQL service account assigned to this DM. |
 | `tokenFingerprint` | string | A 12-character lowercase hex fingerprint of the stored MCP-scoped service account PAT. It helps identify which token is stored after rotation and cannot be used to authenticate. |
 | `enabledAt` | integer | Unix time in milliseconds when this registration was created. Rotation does not change it. |
@@ -138,9 +138,9 @@ No request body or query parameters. Returns `200` with `{"dms":[...]}` containi
 | --- | --- | --- |
 | `account` | string | Required. Must match the currently connected WhatsApp account. |
 | `peer` | string | Required. Phone number of the other person in the DM. |
-| `botId` | UUID string | Required. Existing private, roomless PromptQL bot dedicated to this DM. |
+| `botId` | UUID string | Required. Existing private PromptQL bot dedicated to this DM. |
 | `serviceAccountId` | UUID string | Required. Dedicated PromptQL service account that can access the bot. |
-| `mcpToken` | string | Required. That account's MCP-only personal access token (PAT). Use your secret store. |
+| `mcpToken` | string | Required. That account's MCP-only personal access token (PAT). Never put it in chat. |
 
 ```json
 {
@@ -177,6 +177,7 @@ Send `{"account":"+15550101001","peer":"+15550101002"}`. Returns `200` with `{"d
 | `415` | `json_required` | Missing or unsupported `Content-Type`. |
 | `422` | `invalid_input` | JSON parses but fails the route's field validation. |
 | `500` | `operation_failed` | Unexpected gateway or provider failure. Check the gateway's safe logs. |
+| `503` | `storage_not_writable` | `/health` only: the gateway cannot write to its auth directory. Check the volume, its owner and free space. |
 
 ### Recorder errors
 

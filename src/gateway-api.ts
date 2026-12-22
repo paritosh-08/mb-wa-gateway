@@ -98,7 +98,7 @@ function registrationResponse(operation: 'enableRelayDm' | 'rotateRelayCredentia
   }
 }
 
-export function gatewayHandler({ recorder, token, adminPage, log = () => {}, relay }: { recorder: Control; token: unknown; adminPage?: AdminPage; log?: Logger; relay?: RelayRegistrationControl }) {
+export function gatewayHandler({ recorder, token, storageWritable, adminPage, log = () => {}, relay }: { recorder: Control; token: unknown; storageWritable: () => Promise<boolean>; adminPage?: AdminPage; log?: Logger; relay?: RelayRegistrationControl }) {
   const credential = bearerToken.safeParse(token);
   if (!credential.success) throw new Error('Set API_ACCESS_TOKEN to a private random token (32-256 letters, digits, underscores or hyphens).');
   const expected = digest(`Bearer ${credential.data}`);
@@ -112,7 +112,10 @@ export function gatewayHandler({ recorder, token, adminPage, log = () => {}, rel
     if (allowedHosts && (host === null || !allowedHosts.includes(host))) return failure('loopback_only', 'Loopback only.');
     const path = new URL(req.url).pathname;
     const operation = findOperation(req.method, path);
-    if (operation === 'getHealth') return succeed(operation, { status: 'ok' });
+    if (operation === 'getHealth') {
+      return await storageWritable() ? succeed(operation, { status: 'ok' })
+        : failure('storage_not_writable', 'The gateway cannot write to its link storage. Check the volume, its owner and free space.');
+    }
     // The static page contains no credential or recorder state; it prompts for the token.
     if (adminPage && req.method === 'GET' && path === '/') return new Response(adminPage.html, { headers: {
       ...headers, 'Content-Type': 'text/html; charset=utf-8',
