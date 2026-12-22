@@ -44,13 +44,13 @@ export function configuredRelay(env: NodeJS.ProcessEnv, log: Logger, network: {
       return { signal, current, claim, wait: makePromptqlMcpRead(call).wait, render: makeRelayArtifacts(call) };
     },
   });
-  const ingress = makeDmRelay({ readBindings: registry.routes,
+  const ingress = makeDmRelay({ readBindings: registry.routes, log,
     async claim(key, route) { return (await registry.credential(route))?.claim(key); },
-    async ask(route, text, signal, authorized) {
+    async ask(route, question, signal, authorized) {
       const credential = await registry.credential(route);
       if (!credential) return { kind: 'rejected' };
       const deadline = AbortSignal.any([signal, credential.signal]);
-      return makePromptqlMcpAsk({ endpoint, token: credential.token }, network.mcpFetch)({ botId: route.botId, text }, deadline,
+      return makePromptqlMcpAsk({ endpoint, token: credential.token }, network.mcpFetch, log)({ botId: route.botId, ...question }, deadline,
         async () => !deadline.aborted && await authorized() && await credential.current() && !deadline.aborted);
     },
   });

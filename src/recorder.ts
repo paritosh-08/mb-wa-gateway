@@ -255,7 +255,7 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
       capture(session, socket, channel, event, event.type === 'notify' && !event.requestId ? 'live' : 'history', groups, dms);
       if (!feed || !dmRelay || !connected() || makeSocket.relaySendPause?.()) return;
       void dmRelay.ingress({ event, account: socket.relayAccount?.(), signal: controller.signal,
-        current: id => connected() && !makeSocket.relaySendPause?.() && socket.relayAccount?.() === id, submit: feed.submit, peerPhone: socket.relayPeerPhone,
+        current: id => connected() && !makeSocket.relaySendPause?.() && socket.relayAccount?.() === id, submit: feed.submit, peerPhone: socket.relayPeerPhone, download: socket.downloadMedia,
       }).then(results => {
         for (const result of results) if (result === 'posted') log('DM relay ingress: posted.', { level: 'info' });
         else if (result !== 'duplicate' && result !== 'not-authorized') log(`DM relay ingress: ${result}.`);

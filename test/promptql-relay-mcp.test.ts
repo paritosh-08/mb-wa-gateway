@@ -12,6 +12,7 @@ const rpc = z.object({ id: z.union([z.number(), z.string()]).optional(), method:
 
 function fixture({ output = receipt as unknown, sse = false, rejectWrite = false, redirect = false, session = false } = {}) {
   const calls: z.infer<typeof rpc>[] = [];
+  const logs: string[] = [];
   const requests: { url: string; method: string; headers: Headers; redirect?: RequestRedirect }[] = [];
   const fetch: FetchLike = async (url, init) => {
     const method = init?.method ?? 'GET';
@@ -30,13 +31,14 @@ function fixture({ output = receipt as unknown, sse = false, rejectWrite = false
       case 'notifications/initialized': return new Response(null, { status: 202 });
       case 'tools/call': {
         if (rejectWrite) throw new Error('private data in upstream network failure');
-        const rpcResult = result({ content: [{ type: 'text', text: JSON.stringify(receipt) }], structuredContent: output });
+        const args = z.object({ arguments: z.record(z.string(), z.unknown()) }).parse(data.params).arguments;
+        const rpcResult = result({ content: [{ type: 'text', text: JSON.stringify(receipt) }], structuredContent: typeof output === 'function' ? output(args) : output });
         return sse ? new Response(`event: message\ndata: ${JSON.stringify(rpcResult)}\n\n`, { headers: { 'content-type': 'text/event-stream' } }) : Response.json(rpcResult);
       }
       default: throw new Error(`unexpected RPC call: ${data.method}`);
     }
   };
-  return { calls, requests, ask: makePromptqlMcpAsk(config, fetch), read: makePromptqlMcpRead(makePromptqlMcpCall(config, fetch)) };
+  return { calls, requests, logs, ask: makePromptqlMcpAsk(config, fetch, line => logs.push(line)), read: makePromptqlMcpRead(makePromptqlMcpCall(config, fetch)) };
 }
 
 for (const sse of [false, true]) test(`submits only one exact continuation over MCP ${sse ? 'SSE' : 'JSON'}`, async () => {
@@ -58,6 +60,32 @@ test('accepts one-character texts without adding a trigger or asking a different
   const f = fixture();
   await f.ask({ botId, text: '?' }, new AbortController().signal);
   expect(f.calls.at(-1)?.params).toEqual({ name: 'ask_promptql', arguments: { thread_id: botId, query: '?  ', agent_response: 'force_respond' } });
+});
+
+const file = { fileName: 'report.pdf', mimeType: 'application/pdf', bytes: Buffer.from('fixture') };
+const textOnly = { thread_id: botId, query: request.text, agent_response: 'force_respond' };
+const withFile = { ...textOnly, files: [{ file_name: 'report.pdf', mime_type: 'application/pdf', content_base64: 'Zml4dHVyZQ==' }] };
+
+test('attaches one file as base64', async () => {
+  const f = fixture();
+  expect(await f.ask({ ...request, file }, new AbortController().signal)).toEqual({ kind: 'accepted', handle: { botId, eventId: receipt.thread_event_id } });
+  expect(f.calls.filter(call => call.method === 'tools/call').map(call => call.params)).toEqual([{ name: 'ask_promptql', arguments: withFile }]);
+});
+
+test('asks again with only the text when PromptQL refused the file before posting', async () => {
+  const f = fixture({ output: (args: Record<string, unknown>) => args.files ? { status: 'upload_failed', thread_id: botId, error_message: 'private detail' } : receipt });
+  expect(await f.ask({ ...request, file }, new AbortController().signal)).toEqual({ kind: 'accepted', handle: { botId, eventId: receipt.thread_event_id } });
+  expect(f.calls.filter(call => call.method === 'tools/call').map(call => call.params)).toEqual([
+    { name: 'ask_promptql', arguments: withFile }, { name: 'ask_promptql', arguments: textOnly }]);
+  expect(f.logs).toEqual(['DM relay left out an attachment (upload).']);
+});
+
+test('never asks twice when the first ask may have been posted', async () => {
+  for (const options of [{ rejectWrite: true }, { output: { ...receipt, status: 'upload_failed' } }, { output: { status: 'sent_message_failed', thread_id: botId } }]) {
+    const f = fixture(options);
+    expect(await f.ask({ ...request, file }, new AbortController().signal)).toEqual({ kind: 'delivery-unknown' });
+    expect(f.calls.filter(call => call.method === 'tools/call')).toHaveLength(1);
+  }
 });
 
 test('keeps WhatsApp text from becoming an active PromptQL mention or reference', async () => {

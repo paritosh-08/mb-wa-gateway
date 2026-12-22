@@ -16,12 +16,8 @@ export type CaptureRow = MessageRow & (
   | { media_kind: MediaKind; media_mime: string; media_status: 'pending' | 'skipped' }
 );
 export type MediaPatch = { media_status: 'failed' } | { media_status: 'stored'; media_path: string; media_size: number };
-export type MediaJob = {
-  row: MediaRef;
-  path: string;
-  declaredBytes: number | null;
-  message: WAMessage | null;
-};
+export type MediaSource = { declaredBytes: number | null; message: WAMessage | null };
+export type MediaJob = MediaSource & { row: MediaRef; path: string };
 export type DownloadMedia = (message: WAMessage, signal: AbortSignal) => Promise<Readable>;
 export type MediaFailureReason = 'status_read' | 'download' | 'download_timeout' | 'download_unavailable' |
   'upload' | 'status_write' | 'size_limit' | 'invalid_metadata' | 'empty';
@@ -75,6 +71,15 @@ function findMedia(message: unknown) {
   return null;
 }
 
+// Baileys resolves and validates the media host. Keep only the bytes and pointers its downloader uses.
+export function mediaPacket(id: string, field: 'imageMessage' | 'videoMessage' | 'audioMessage' | 'documentMessage' | 'stickerMessage', raw: unknown): WAMessage | null {
+  const parsed = mediaLocator.safeParse(raw);
+  return parsed.success ? {
+    key: { id },
+    message: { [field]: { url: parsed.data.url ?? undefined, directPath: parsed.data.directPath ?? undefined, mediaKey: Uint8Array.from(parsed.data.mediaKey) } },
+  } : null;
+}
+
 export function getAttachment(message: unknown, source: Source) {
   const envelope = attachmentEnvelope.safeParse(message);
   if (!envelope.success) return null;
@@ -89,22 +94,16 @@ export function getAttachment(message: unknown, source: Source) {
   const mime = mimetype?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
   const safeMime = ALLOWED[kind].has(mime) ? mime : 'application/octet-stream';
   const path = createHash('sha256').update(rowKey(base)).digest('hex');
-  const parsed = mediaLocator.safeParse(raw);
-  // Baileys resolves and validates the media host. Keep only the bytes and pointers its downloader uses.
-  const packet: WAMessage | null = parsed.success ? {
-    key: { id: base.message_id },
-    message: { [field]: { url: parsed.data.url ?? undefined, directPath: parsed.data.directPath ?? undefined, mediaKey: Uint8Array.from(parsed.data.mediaKey) } },
-  } : null;
   return {
     row: { ...base, media_kind: kind, media_mime: safeMime },
     path,
     declaredBytes: fileLength || null,
-    message: packet,
+    message: mediaPacket(base.message_id, field, raw),
   };
 }
 
-export async function boundedMedia(job: MediaJob, download: DownloadMedia, sessionSignal?: AbortSignal) {
-  if ((job.declaredBytes ?? 0) > MAX_MEDIA_BYTES) throw new MediaError('size_limit', 'Attachment exceeds size limit.');
+export async function boundedMedia(job: MediaSource, download: DownloadMedia, sessionSignal?: AbortSignal, maxBytes = MAX_MEDIA_BYTES) {
+  if ((job.declaredBytes ?? 0) > maxBytes) throw new MediaError('size_limit', 'Attachment exceeds size limit.');
   if (!job.message) throw new MediaError('invalid_metadata', 'Missing or invalid attachment metadata.');
   const deadline = AbortSignal.timeout(20_000);
   const signal = sessionSignal ? AbortSignal.any([deadline, sessionSignal]) : deadline;
@@ -122,7 +121,7 @@ export async function boundedMedia(job: MediaJob, download: DownloadMedia, sessi
       if (!parsed.success) throw new MediaError('invalid_metadata', 'Unexpected attachment stream chunk.');
       const chunk = typeof parsed.data === 'string' ? Buffer.from(parsed.data) : Buffer.isBuffer(parsed.data) ? parsed.data : Buffer.from(parsed.data);
       bytes += chunk.byteLength;
-      if (bytes > MAX_MEDIA_BYTES) throw new MediaError('size_limit', 'Attachment exceeds size limit.');
+      if (bytes > maxBytes) throw new MediaError('size_limit', 'Attachment exceeds size limit.');
       chunks.push(chunk);
     }
     signal.throwIfAborted();

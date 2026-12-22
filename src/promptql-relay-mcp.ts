@@ -5,27 +5,39 @@ import { z } from 'zod';
 import { botId, eventId, relayText } from './dm-relay.ts';
 import type { AskOutcome } from './dm-relay.ts';
 import { relayMcpUrl } from './relay-config.ts';
+import type { Logger } from './boundary.ts';
 
 const endpoint = relayMcpUrl.transform(value => new URL(value));
 const token = z.string().regex(/^[\x21-\x7e]{1,4096}$/);
-const inputs = z.object({ botId, text: relayText }).strict();
+const inputs = z.object({ botId, text: relayText,
+  file: z.object({ fileName: z.string().min(1).max(255), mimeType: z.string().min(1).max(255), bytes: z.instanceof(Buffer) }).strict().optional() }).strict();
 const posted = z.object({ status: z.literal('success'), thread_id: botId, thread_event_id: eventId });
+// PromptQL uploads before it posts, so without an event ID nothing reached the bot.
+const notPosted = z.object({ status: z.literal('upload_failed'), thread_event_id: z.null().optional() });
 const timeLimitMs = 10_000;
+const uploadLimitMs = 30_000;
 
 // Continue an existing bot; the ask receipt is required before waiting for a response.
-export function makePromptqlMcpAsk(config: unknown, fetchFn: FetchLike = globalThis.fetch) {
+export function makePromptqlMcpAsk(config: unknown, fetchFn: FetchLike = globalThis.fetch, log: Logger = () => {}) {
   const call = makePromptqlMcpCall(config, fetchFn);
 
   return async (input: unknown, signal: AbortSignal, authorized: () => boolean | Promise<boolean> = () => true): Promise<AskOutcome> => {
     const target = inputs.safeParse(input);
     if (!target.success || signal.aborted) return { kind: 'rejected' };
-    const result = await call('ask_promptql', {
+    const { file } = target.data;
+    const send = (attached: typeof file) => call('ask_promptql', {
       // Preserve external text as text, not PromptQL mention/reference markup.
       // The MCP input also has a three-character minimum.
       thread_id: target.data.botId,
       query: target.data.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').padEnd(3),
       agent_response: 'force_respond',
+      ...(attached ? { files: [{ file_name: attached.fileName, mime_type: attached.mimeType, content_base64: attached.bytes.toString('base64') }] } : {}),
     }, signal, authorized);
+    let result = await send(file);
+    if (file && !result.result?.isError && notPosted.safeParse(result.result?.structuredContent).success) {
+      log('DM relay left out an attachment (upload).');
+      result = await send(undefined);
+    }
     if (!result.called) return { kind: 'rejected' };
     if (!result.result || result.result.isError) return { kind: 'delivery-unknown' };
     const receipt = posted.safeParse(result.result.structuredContent);
@@ -60,7 +72,7 @@ export function makePromptqlMcpCall(config: unknown, fetchFn: FetchLike = global
   const authorization = `pat ${parsed.data.token}`;
   return async (name: string, args: Record<string, unknown>, signal: AbortSignal, authorized: () => boolean | Promise<boolean> = () => true) => {
     if (signal.aborted) return { called: false };
-    const budget = name === 'get_latest_promptql_thread_response' ? 125_000 : timeLimitMs;
+    const budget = name === 'get_latest_promptql_thread_response' ? 125_000 : args.files ? uploadLimitMs : timeLimitMs;
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
     const transport = new StreamableHTTPClientTransport(url, {
       requestInit: { headers: { authorization }, redirect: 'error' },
