@@ -115,7 +115,7 @@ export function makeRelaySendPolicy(file: PauseFile, log: Logger, now = () => pe
       return { kind: 'delivery-unknown' };
     }
   };
-  return { status: () => pause, observeConnection, observeMessageUpdates,
+  return { status: () => pause, observeConnection, observeMessageUpdates, observeError,
     async sendReply(run: (send: Attempt) => Promise<RelaySendResult>): Promise<RelaySendResult> {
       if (pause) return suppressed('paused');
       // One reply at a time across the linked number. No backlog to replay after a pause.

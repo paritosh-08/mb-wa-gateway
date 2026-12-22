@@ -21,6 +21,7 @@ import type { Recovery } from './recovery.ts';
 import type { ConfiguredRelay } from './relay-runtime.ts';
 import type { OutboundPost } from './relay-artifacts.ts';
 import type { RelaySendPolicy } from './relay-send-policy.ts';
+import type { RelayPresence } from './relay-progress.ts';
 
 type Active = () => boolean;
 export type Socket = GroupSocket & {
@@ -30,6 +31,7 @@ export type Socket = GroupSocket & {
   fetchHistory: (count: number, key: { id: string; remoteJid: string; fromMe?: boolean }, timestamp: number) => Promise<unknown>;
   relayAccount?: () => string | undefined;
   relayPeerPhone?: (address: string) => Promise<string | undefined>;
+  relayPresence?: RelayPresence;
   relaySend?: (address: string, expectedPhone: string, content: OutboundPost, authorized: () => Promise<boolean>) => Promise<unknown>;
   downloadMedia: DownloadMedia; isOnDemand: (event: MessageBatch) => boolean; classifyDisconnect: (update: unknown) => DisconnectKind;
 };
@@ -273,7 +275,8 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
         groups.initial();
         const account = socket.relayAccount?.(), send = socket.relaySend, peerPhone = socket.relayPeerPhone;
         if (!feed && dmRelay && account && send && peerPhone) {
-          feed = dmRelay.feed({ account, signal: controller.signal, current: () => connected() && socket.relayAccount?.() === account, send, peerPhone });
+          feed = dmRelay.feed({ account, signal: controller.signal, current: () => connected() && socket.relayAccount?.() === account,
+            send, peerPhone, presence: socket.relayPresence });
           const tick = () => { void feed?.tick().catch(() => log('DM relay polling failed.')); };
           const timer = setInterval(tick, 3_000);
           timer.unref();

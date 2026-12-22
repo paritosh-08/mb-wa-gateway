@@ -127,6 +127,12 @@ export function whatsappFactory(authDir: string, log: Logger = () => {}, relayEn
       flushAuth: () => pendingAuth,
       relayAccount: () => phoneFromWhatsApp(jidNormalizedUser(socket.user?.id)),
       relayPeerPhone,
+      relayPresence: relayPolicy && (async (peer, phase) => {
+        const target = relayAddress.safeParse(peer);
+        if (!target.success || relayPolicy.status()) return;
+        try { await socket.sendPresenceUpdate(phase, target.data); }
+        catch (error) { relayPolicy.observeError(error); throw error; }
+      }),
       relaySend: relayPolicy && whatsappRelaySender(relayPolicy, relayPeerPhone, (peer, content) => socket.sendMessage(peer, content)),
       fetchHistory: (...args) => socket.fetchMessageHistory(...args),
       downloadMedia: (message, signal) => downloadMediaMessage(message, 'stream', { options: { signal } }),
