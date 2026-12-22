@@ -76,16 +76,17 @@ export function makeRelayFeed({ bindings, transports, log, state, now = Date.now
         if (!selected) { forgetProgress(route.revision); return; }
         const signal = AbortSignal.any([session.signal, selected.signal]);
         if (signal.aborted) { forgetProgress(route.revision); return; }
+        // The read below can block until the reply is ready, so show typing first.
+        if (update && prepared?.eventId === job.eventId && !prepared.stop) {
+          prepared.stop = relayProgress({ signal, log, update: phase => update(job.address, phase),
+            allowed: async () => !signal.aborted && linked(route) && await selected.current() && await validPeer(route, job.address),
+          });
+        }
         const read = await selected.wait(route.botId, job.eventId, signal);
         // This result may not cover a question asked during the wait. Read again.
         const result: McpReply | undefined = read && read.status !== 'waiting_approval' && overlapped() ? { status: 'analyzing', artifacts: [] } : read;
         if (signal.aborted || !linked(route)) { forgetProgress(route.revision); return; }
         if (result?.status !== 'analyzing') forgetProgress(route.revision);
-        else if (update && prepared?.eventId === job.eventId && !prepared.stop) {
-          prepared.stop = relayProgress({ signal, log, update: phase => update(job.address, phase),
-            allowed: async () => !signal.aborted && linked(route) && await selected.current() && await validPeer(route, job.address),
-          });
-        }
         if (!result || result.status === 'analyzing' || result.status === 'waiting_approval') {
           // A transport failure or requested approval may return immediately.
           nextCheck.set(route.revision, now() + 5_000);

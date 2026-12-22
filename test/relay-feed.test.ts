@@ -4,6 +4,7 @@ import { makeRelayArtifacts } from '../src/relay-artifacts.ts';
 import { configuredRelay } from '../src/relay-runtime.ts';
 import { fakeRelayDb, fixtureDb, fixtureMcpUrl, memoryRelayState } from './relay-db-fixture.ts';
 import type { McpReply } from '../src/promptql-relay-mcp.ts';
+import { relayProgress } from '../src/relay-progress.ts';
 import type { RelayPresence } from '../src/relay-progress.ts';
 const account = '+15550100200';
 const alpha = { account, peer: '+15550100201', botId: '53d9038a-a851-44bb-b2d2-aae78e7707d5', revision: '976e193b-bbfc-4eb0-8e07-7f44122082cf', enabledAt: 1 };
@@ -287,8 +288,37 @@ test('approval clears the indicator without sending or restarting it after appro
   } finally { f.socket.abort(); }
 });
 
-test('resumed, ready, unauthorized and disconnected jobs do not show a preparation indicator', async () => {
-  for (const condition of ['resumed', 'ready', 'unmapped', 'disconnected'] as const) {
+test('typing shows while the first read is still waiting for the reply', async () => {
+  const reply = Promise.withResolvers<McpReply>();
+  const updates: string[] = [];
+  const f = fixture(() => reply.promise, async (_, phase) => { updates.push(phase); });
+  try {
+    const feed = f.open();
+    await feed.submit(alpha, alphaJid, async () => '7');
+    await feed.tick();
+    await until(() => updates.length === 1);
+    expect(f.wires).toHaveLength(0);
+    reply.resolve(completed('ready'));
+    await until(() => f.wires.length === 1 && updates.length === 2);
+    expect(updates).toEqual(['composing', 'paused']);
+  } finally { f.socket.abort(); }
+});
+
+test('typing repeats until stopped, then clears once', async () => {
+  const updates: string[] = [];
+  const stop = relayProgress({ allowed: async () => true, update: async phase => { updates.push(phase); },
+    signal: new AbortController().signal, log: () => {}, everyMs: 5 });
+  await until(() => updates.length >= 3);
+  stop();
+  await until(() => updates.at(-1) === 'paused');
+  const count = updates.length;
+  await Bun.sleep(20);
+  expect(updates).toHaveLength(count);
+  expect(updates.filter(phase => phase === 'paused')).toHaveLength(1);
+});
+
+test('resumed jobs show no indicator; a lost link or mapping stops it without another update', async () => {
+  for (const condition of ['resumed', 'unmapped', 'disconnected'] as const) {
     const updates: string[] = [];
     const reading = Promise.withResolvers<void>();
     const reply = Promise.withResolvers<McpReply>();
@@ -299,12 +329,13 @@ test('resumed, ready, unauthorized and disconnected jobs do not show a preparati
       if (condition === 'resumed') feed = f.open();
       await feed.tick();
       await reading.promise;
+      const shown = condition === 'resumed' ? [] : ['composing'];
+      await until(() => updates.length === shown.length);
       if (condition === 'unmapped') f.misroute();
       if (condition === 'disconnected') f.socket.abort();
-      reply.resolve(condition === 'ready' ? completed('already ready') : { status: 'analyzing', artifacts: [] });
-      if (condition === 'ready') await until(() => f.wires.length === 1);
-      else await Bun.sleep(15);
-      expect(updates).toEqual([]);
+      reply.resolve({ status: 'analyzing', artifacts: [] });
+      await Bun.sleep(15);
+      expect(updates).toEqual(shown);
     } finally { f.socket.abort(); }
   }
 });
