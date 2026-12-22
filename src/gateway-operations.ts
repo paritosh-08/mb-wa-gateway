@@ -12,7 +12,7 @@ type RequestFailure = 'invalid_json' | 'unauthorized' | 'loopback_only' | 'origi
   'body_too_large' | 'json_required' | 'invalid_input' | 'operation_failed';
 type RelayFailure = 'relay_account_not_linked' | 'credential_rejected' | 'conflict' | 'busy' | 'endpoint_mismatch' |
   'superseded' | 'relay_storage_unavailable';
-export type FailureReason = RequestFailure | ControlFailure | RelayFailure;
+export type FailureReason = RequestFailure | 'storage_not_writable' | ControlFailure | RelayFailure;
 
 export const failureStatus: Record<FailureReason, number> = {
   invalid_json: 400, unauthorized: 401, loopback_only: 403, origin_mismatch: 403, not_found: 404,
@@ -21,7 +21,7 @@ export const failureStatus: Record<FailureReason, number> = {
   link_active: 409, no_saved_link: 409, saved_link: 409, revoked_link: 409, transition: 409,
   not_connected: 409, history_pending: 409, no_anchor: 404, link_changed: 409,
   relay_account_not_linked: 409, credential_rejected: 422, conflict: 409, busy: 409, endpoint_mismatch: 409,
-  superseded: 409, relay_storage_unavailable: 503,
+  superseded: 409, relay_storage_unavailable: 503, storage_not_writable: 503,
 };
 
 export type Operation = {
@@ -42,10 +42,10 @@ const registered = z.object({ dm: relayRegistrationView });
 
 export const operations = {
   getHealth: {
-    method: 'GET', path: '/health', group: 'public', summary: 'Check process liveness',
-    description: 'Confirms only that the process responds. It does not check WhatsApp, Supabase, or relay readiness.',
-    success: { status: 200, description: 'The process is running.', schema: z.object({ status: z.literal('ok') }) },
-    failures: [],
+    method: 'GET', path: '/health', group: 'public', summary: 'Check the process and its storage',
+    description: 'Confirms that the process responds and can write to its link storage. It does not check WhatsApp, Supabase, or relay readiness.',
+    success: { status: 200, description: 'The process is running and its storage is writable.', schema: z.object({ status: z.literal('ok') }) },
+    failures: ['storage_not_writable'],
   },
   getOpenApi: {
     method: 'GET', path: `${apiPrefix}/openapi.json`, group: 'gateway', summary: 'Read this OpenAPI document',

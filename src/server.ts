@@ -5,6 +5,7 @@ import { savedWhatsAppLink, whatsappFactory } from './whatsapp.ts';
 import { databaseConfig, runtimeConfig } from './config.ts';
 import { gatewayHandler } from './gateway-api.ts';
 import { makeLogger } from './log.ts';
+import { storageCheck } from './storage-check.ts';
 import { configuredRelay } from './relay-runtime.ts';
 
 if (import.meta.main) {
@@ -19,7 +20,7 @@ if (import.meta.main) {
   const adminPage = serveAdminUi ? {
     advertisedPort, html: await readFile(new URL('../dist/admin.html', import.meta.url)),
   } : undefined;
-  const handler = gatewayHandler({ recorder, log, token: process.env.API_ACCESS_TOKEN, adminPage, relay: dmRelay?.registrations });
+  const handler = gatewayHandler({ recorder, log, token: process.env.API_ACCESS_TOKEN, storageWritable: storageCheck(authDir), adminPage, relay: dmRelay?.registrations });
   const server = Bun.serve({
     hostname: host, port, maxRequestBodySize: 16 * 1024,
     idleTimeout: 30,

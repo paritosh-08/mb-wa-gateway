@@ -16,6 +16,7 @@ const linkPath = '/api/v1/connection/link';
 const unlinkPath = '/api/v1/connection/unlink';
 const historyPath = '/api/v1/history';
 const testCode = 'TEST1234';
+const storageWritable = async () => true;
 const codeLink = { mode: 'code', phone: '15550123456', cloudCapture: true };
 
 function fixture() {
@@ -33,11 +34,11 @@ function fixture() {
   };
   const logs: string[] = [];
   const requests: Array<Parameters<Logger>[1]> = [];
-  const api = gatewayHandler({ recorder, token, log: (message, fields) => {
+  const api = gatewayHandler({ recorder, token, storageWritable, log: (message, fields) => {
     if (message === 'Gateway API request.') requests.push(fields); else logs.push(message);
   } });
   const adminPage = { advertisedPort: 3100, html: new TextEncoder().encode('local page') };
-  const local = gatewayHandler({ recorder, token, adminPage });
+  const local = gatewayHandler({ recorder, token, storageWritable, adminPage });
   return { recorder, status, operations, logs, requests, api, local, adminPage };
 }
 
@@ -60,6 +61,15 @@ test('API liveness does not read recorder status or expose a UI', async () => {
   expect(await (await api(request('/health'), 3000)).json()).toEqual({ status: 'ok' });
   expect((await api(request('/', { authorization: bearer }), 3000)).status).toBe(404);
   expect((await api(request(qrPath, { authorization: bearer }), 3000)).status).toBe(404);
+});
+
+test('health reports storage that cannot be written, without authentication or recorder state', async () => {
+  const { recorder } = fixture();
+  recorder.status = () => { throw new Error('health must not inspect the recorder'); };
+  const api = gatewayHandler({ recorder, token, storageWritable: async () => false });
+  const response = await api(request('/health'), 3000);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toHaveProperty('reason', 'storage_not_writable');
 });
 
 test('every management route requires the same bearer token with or without the local page', async () => {
@@ -179,7 +189,7 @@ test('both configurations fail closed without a correctly shaped API access toke
   const { recorder, adminPage } = fixture();
   for (const page of [undefined, adminPage]) {
     for (const token of [undefined, '', 'too-short', 'x'.repeat(257), 'x'.repeat(32) + ' ']) {
-      expect(() => gatewayHandler({ recorder, token, adminPage: page })).toThrow('API_ACCESS_TOKEN');
+      expect(() => gatewayHandler({ recorder, token, storageWritable, adminPage: page })).toThrow('API_ACCESS_TOKEN');
     }
   }
 });
