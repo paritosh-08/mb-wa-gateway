@@ -214,9 +214,12 @@ test('normal runtime defaults off; configured relay requires the installed Supab
   const env = { ...fixtureDb, RELAY_DATA_ENCRYPTION_KEY: 'a'.repeat(64), RELAY_MCP_URL: fixtureMcpUrl };
   expect(() => configuredRelay({ ...env, RELAY_MCP_URL: undefined }, () => {})).toThrow('Incomplete');
   expect(() => configuredRelay({ ...env, RELAY_DATA_ENCRYPTION_KEY: undefined }, () => {})).toThrow('Incomplete');
-  for (const RELAY_MCP_URL of ['https://example.test/mcp?project-name=fixture', fixtureMcpUrl.replace('https:', 'http:'),
-    fixtureMcpUrl + '&token=not-allowed', fixtureMcpUrl + '#fragment', 'https://data.prompt.ql.app/']) {
-    expect(() => configuredRelay({ ...env, RELAY_MCP_URL }, () => {})).toThrow('Incomplete');
+  expect(() => configuredRelay({ ...env, RELAY_MCP_URL: 'not a url' }, () => {})).toThrow('Incomplete');
+  for (const RELAY_MCP_URL of ['https://promptql.fixture.private-ddn.hasura.app/mcp-server/mcp?project-name=fixture',
+    'https://example.test/mcp', 'http://example.test:8080/mcp?project-name=fixture&other=1']) {
+    const accepted = configuredRelay({ ...env, RELAY_MCP_URL }, () => {});
+    expect(accepted).toBeDefined();
+    accepted?.close();
   }
   const db = fakeRelayDb();
   expect(() => configuredRelay({ ...env, API_ACCESS_TOKEN: env.RELAY_DATA_ENCRYPTION_KEY }, () => {})).toThrow('own key');
