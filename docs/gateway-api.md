@@ -26,6 +26,7 @@ To call the API from PromptQL, create a custom HTTP integration for the gateway'
 | --- | --- | --- |
 | [`GET /health`](#get-health) | `200` | Check process liveness. |
 | [`GET /`](#get--local-browser-page) | `200` | Open the optional local browser page. |
+| [`GET /api/v1/openapi.json`](#get-apiv1openapijson) | `200` | Read the OpenAPI description of this deployment. |
 | [`GET /api/v1/status`](#get-apiv1status) | `200` | Read recorder status and counters. |
 | [`POST /api/v1/connection/link`](#post-apiv1connectionlink) | `202` | Start pairing or reconnect a saved link. |
 | [`GET /api/v1/connection/pairing`](#get-apiv1connectionpairing) | `200` | Retrieve a current pairing code. |
@@ -45,6 +46,12 @@ No request body or authentication. Returns `200` with `{"status":"ok"}`. It conf
 ### `GET /` (local browser page)
 
 Returns `200` with the static HTML page when the browser page is enabled, otherwise `404`. The page can open without a token, but contains no recorder state and cannot call the management API until you enter a token. Local host restrictions apply to both `/` and `/health` when the browser page is enabled.
+
+### `GET /api/v1/openapi.json`
+
+No request body. Returns `200` with an OpenAPI 3.1 document for the JSON routes this deployment serves. Like every `/api/v1/` route, it requires the bearer token. Relay routes appear only when relay is configured. With the browser page enabled, the document also lists the local host and origin errors. The HTML page itself is not included.
+
+The gateway generates the document from the schemas it uses to validate requests. A few rules cannot be expressed there and appear only as descriptions, such as the supported `chatId` endings and that `account` and `peer` must differ.
 
 ### `GET /api/v1/status`
 
