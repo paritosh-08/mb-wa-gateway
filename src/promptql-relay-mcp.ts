@@ -4,13 +4,9 @@ import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { z } from 'zod';
 import { botId, eventId, relayText } from './dm-relay.ts';
 import type { AskOutcome } from './dm-relay.ts';
+import { relayMcpUrl } from './relay-config.ts';
 
-const endpoint = z.url({ protocol: /^https$/ }).transform(value => new URL(value)).refine(url => {
-  const params = [...url.searchParams];
-  const project = params[0];
-  return !url.username && !url.password && !url.hash && (!params.length ||
-    (params.length === 1 && project?.[0] === 'project-name' && /^[a-z0-9][a-z0-9_-]{0,127}$/.test(project[1])));
-});
+const endpoint = relayMcpUrl.transform(value => new URL(value));
 const token = z.string().regex(/^[\x21-\x7e]{1,4096}$/);
 const inputs = z.object({ botId, text: relayText }).strict();
 const posted = z.object({ status: z.literal('success'), thread_id: botId, thread_event_id: eventId });

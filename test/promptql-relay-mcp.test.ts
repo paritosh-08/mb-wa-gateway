@@ -85,7 +85,7 @@ test('rechecks consent after MCP negotiation before sending any tool payload', a
   expect(f.calls.map(call => call.method)).toEqual(['initialize', 'notifications/initialized']);
 });
 
-test('no fallback for missing bot, aborted call, redirect, or unsafe configuration', async () => {
+test('no fallback for missing bot, aborted call, redirect, or invalid configuration', async () => {
   const f = fixture();
   expect(await f.ask({ text: request.text, room_name: 'elsewhere' }, new AbortController().signal)).toEqual({ kind: 'rejected' });
   expect(await f.ask(request, AbortSignal.abort())).toEqual({ kind: 'rejected' });
@@ -93,8 +93,19 @@ test('no fallback for missing bot, aborted call, redirect, or unsafe configurati
   const redirecting = fixture({ redirect: true });
   expect(await redirecting.ask(request, new AbortController().signal)).toEqual({ kind: 'rejected' });
   expect(redirecting.requests).toHaveLength(1);
-  for (const endpoint of ['http://example.invalid/mcp', 'https://secret@example.invalid/mcp', 'https://example.invalid/mcp?token=secret']) {
-    expect(() => makePromptqlMcpAsk({ ...config, endpoint })).toThrow('Invalid PromptQL MCP relay configuration');
+  expect(() => makePromptqlMcpAsk({ ...config, endpoint: 'not a url' })).toThrow('Invalid PromptQL MCP relay configuration');
+});
+
+test('any MCP URL is called exactly as configured', async () => {
+  for (const endpoint of ['https://promptql.fixture.private-ddn.hasura.app/mcp-server/mcp?project-name=fixture',
+    'https://example.invalid/mcp', 'http://example.invalid:8080/mcp?project-name=fixture&other=1']) {
+    const called: string[] = [];
+    const ask = makePromptqlMcpAsk({ ...config, endpoint }, async url => {
+      called.push(String(url));
+      throw new Error('offline');
+    });
+    expect(await ask(request, new AbortController().signal)).toEqual({ kind: 'rejected' });
+    expect(called[0]).toBe(endpoint);
   }
 });
 

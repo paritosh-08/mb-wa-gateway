@@ -14,7 +14,7 @@ Relay tables are separate from the archive. They are not exposed through PostgRE
 | --- | --- |
 | `SUPABASE_URL` and `SUPABASE_SECRET_KEY` | Use the recorder's existing Supabase backend config. Keep the backend key server-side. No extra relay disk or database is required. |
 | `RELAY_DATA_ENCRYPTION_KEY` | Separate 32-byte encryption key encoded as 64 hex characters, for example generated with `openssl rand -hex 32`. Store it as a deployment secret, separate from `API_ACCESS_TOKEN` and the Supabase key. Keep and back it up outside the database; restored credentials need the same key. |
-| `RELAY_MCP_URL` | Copy the project's HTTPS MCP endpoint from its setup page, including `?project-name=<project>`. Use the standard shared or dedicated PromptQL endpoint. Set this in the deployment environment; there is no URL management API. |
+| `RELAY_MCP_URL` | Copy the project's MCP endpoint exactly as its setup page shows it, including any query parameters. The gateway accepts any URL and sends the service account PATs to it, so make sure it is the right one. Set this in the deployment environment; there is no URL management API. |
 
 Each stored PAT is bound to the MCP URL on which it was verified. The gateway refuses to start relay with a different URL while registrations exist. To change projects, first use the original URL to disable all relay registrations, revoke their old PATs, then redeploy with the new URL and register each DM again.
 
