@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { logLevel } from './boundary.ts';
 
 const supabaseUrl = z.url().transform(value => new URL(value));
 const supabaseKey = z.string().regex(/^sb_secret_[A-Za-z0-9_-]+$/);
@@ -17,6 +18,7 @@ export function databaseConfig(env: NodeJS.ProcessEnv) {
 }
 
 const tcpPort = z.coerce.number().int().min(1).max(65_535);
+const logSetting = z.union([logLevel, z.literal('silent')]);
 const runtimeEnv = z.object({
   BIND_HOST: z.string().default('127.0.0.1'),
   WA_AUTH_DIR: z.string().default('.wa-auth'),
@@ -27,6 +29,8 @@ export function runtimeConfig(env: NodeJS.ProcessEnv) {
   if (!port.success) throw new Error('Set PORT to a TCP port between 1 and 65535.');
   const advertisedPort = tcpPort.safeParse(env.ADMIN_HTTP_PORT ?? port.data);
   if (!advertisedPort.success) throw new Error('Invalid admin port.');
+  const level = logSetting.safeParse(env.LOG_LEVEL || 'info');
+  if (!level.success) throw new Error('Set LOG_LEVEL to debug, info, warn, error or silent.');
   const { BIND_HOST: host, WA_AUTH_DIR: authDir, SERVE_ADMIN_UI: serveAdminUi } = runtimeEnv.parse(env);
-  return { port: port.data, advertisedPort: advertisedPort.data, host, authDir, serveAdminUi };
+  return { port: port.data, advertisedPort: advertisedPort.data, host, authDir, serveAdminUi, logLevel: level.data };
 }

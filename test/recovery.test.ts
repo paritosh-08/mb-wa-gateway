@@ -64,7 +64,7 @@ function fixture({ saved = 'saved' as SavedLink } = {}) {
     }
     return new Response('[]');
   } });
-  const startRecorder = () => makeRecorder({ makeSocket: factory, store, hosted: true, now: () => time, log: msg => logs.push(msg), recovery: {
+  const startRecorder = () => makeRecorder({ makeSocket: factory, store, hosted: true, now: () => time, log: (msg, { level = 'warn' } = {}) => { if (level !== 'info' && level !== 'debug') logs.push(msg); }, recovery: {
     delay, savedLink: async () => saved, revoked: async () => saved === 'blocked',
     blockRevoked: async () => { saved = 'blocked'; },
   } });

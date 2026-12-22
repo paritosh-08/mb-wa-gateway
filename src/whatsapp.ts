@@ -103,7 +103,7 @@ export function whatsappFactory(authDir: string, log: Logger = () => {}, relayEn
     let pendingAuth = Promise.resolve();
     socket.ev.on('creds.update', () => {
       pendingAuth = pendingAuth.catch(() => {}).then(saveCreds);
-      pendingAuth.catch(() => log('WhatsApp session state could not be saved.'));
+      pendingAuth.catch(() => log('WhatsApp session state could not be saved.', { level: 'error' }));
     });
     async function relayPeerPhone(address: string) {
       const direct = phoneFromWhatsApp(address);

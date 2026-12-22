@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { Logger } from './boundary.ts';
 import { z } from 'zod';
 import { relayBindings } from './dm-relay.ts';
 import type { RelayRoute, RelaySubmit } from './dm-relay.ts';
@@ -26,7 +27,7 @@ type Transports = {
 export function makeRelayFeed({ bindings, transports, log, state, now = Date.now }: {
   bindings: () => unknown | Promise<unknown>; state: RelayState; now?: () => number;
   transports: (route: RelayRoute) => Promise<Transports | undefined>;
-  log: (safe: string) => void;
+  log: Logger;
 }) {
   return function open(session: Session) {
     const busy = new Set<string>();
@@ -85,6 +86,7 @@ export function makeRelayFeed({ bindings, transports, log, state, now = Date.now
             const skipped = relaySendSuppression.safeParse(receipt).data;
             if (skipped) log(`DM relay skipped reply or remainder: ${skipped.reason}.`);
             else if (!sent.safeParse(receipt).success) log('DM relay send outcome unknown.');
+            else log('DM relay reply sent.', { level: 'info' });
           } catch { log('DM relay send outcome unknown.'); }
         }
         await state.complete(route.revision, job.eventId);

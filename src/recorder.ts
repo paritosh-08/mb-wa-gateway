@@ -6,7 +6,7 @@ import type { MessageBatch, SocketEvent } from './whatsapp-events.ts';
 import { linkConsent, linkInput, olderInput, ControlError } from './control.ts';
 import type { DisconnectKind, DisconnectStatus, Link, connection } from './control.ts';
 import type { z } from 'zod';
-import type { Logger } from './boundary.ts';
+import type { Logger, LogFields } from './boundary.ts';
 import { StoreError } from './store.ts';
 import type { Store } from './store.ts';
 import type { GroupSocket } from './groups.ts';
@@ -100,6 +100,7 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
     const seen = new Set(rows.map(rowKey));
     const status = state;
     let batch: PromiseWithResolvers<boolean> | undefined;
+    let skipped = 0;
     for (const message of messages) {
       const attachment = getAttachment(message, source);
       if (!attachment) continue;
@@ -115,18 +116,22 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
       }, source === 'live');
       if (result === 'full') {
         status.mediaSkipped++;
+        skipped++;
       }
       rows.push({ ...fullRow, media_status: result === 'full' ? 'skipped' : 'pending' });
     }
+    if (skipped) log('Skipped WhatsApp attachments: the queue is full.', { source, skipped });
     let written: Promise<boolean> | undefined;
     if (rows.length) {
       const identifyNew = Boolean(relay && !hosted && source === 'live' && status.connection === 'connected');
       const inserted = writes.then(async () => {
         const added = await store.writeRows(rows, { identifyNew });
+        // Includes replayed rows that the database ignored as duplicates.
+        log('Wrote a WhatsApp message batch.', { level: source === 'live' ? 'debug' : 'info', source, rows: rows.length });
         return { added };
       }).catch(error => {
         status.writeFailures++;
-        log(error instanceof StoreError ? `Supabase batch failed: ${error.message}` : 'Supabase batch failed: unexpected error');
+        log(error instanceof StoreError ? `Supabase batch failed: ${error.message}` : 'Supabase batch failed: unexpected error', { level: 'error', source, rows: rows.length });
         return null;
       });
       written = inserted.then(Boolean);
@@ -141,11 +146,12 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
     }), written);
   }
 
-  function setFailure(status: Status, reason: DisconnectStatus, message: string, connection: Status['connection'] = 'disconnected') {
+  function setFailure(status: Status, reason: DisconnectStatus, message: string, connection: Status['connection'] = 'disconnected', fields?: LogFields) {
     status.connection = connection;
     status.disconnectReason = reason;
     status.lastError = message;
-    log(`WhatsApp connection: ${reason}.`);
+    // A scheduled retry is a warning; anything else has stopped recording.
+    log(`WhatsApp connection: ${reason}.`, { ...fields, level: connection === 'connecting' ? 'warn' : 'error' });
   }
 
   function endSocket(session: Session, socket: Socket) {
@@ -163,7 +169,7 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
       current = undefined;
       revocationBlocked = true;
       setFailure(status, 'revoked', 'WhatsApp unlinked this device. Clear the saved link before pairing again.');
-      const persist = recovery.blockRevoked().catch(() => log('Could not persist the WhatsApp revocation marker. Inspect the session volume before restarting.'));
+      const persist = recovery.blockRevoked().catch(() => log('Could not persist the WhatsApp revocation marker. Inspect the session volume before restarting.', { level: 'error' }));
       cleanup = Promise.all([finished, persist]).then(() => {});
       return;
     }
@@ -176,7 +182,7 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
       if (openedAt !== undefined && now() - openedAt >= stableConnectionMs) session.retries = 0;
       const ms = retryDelay(session.retries++);
       if (ms !== undefined) {
-        setFailure(status, kind, 'Recovering the saved WhatsApp connection.', 'connecting');
+        setFailure(status, kind, 'Recovering the saved WhatsApp connection.', 'connecting', { attempt: session.retries, delayMs: ms });
         session.starting = recoverSocket(session, status, finished, { mode: 'retry' }, ms);
         return;
       }
@@ -220,6 +226,7 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
     if (mode === 'code' && socket.registered()) {
       throw new ControlError('saved_link', 'A saved link exists. Reconnect it or unlink it first.');
     }
+    log('WhatsApp connection: connecting.', { level: 'info', mode });
     const status = state;
     const controller = new AbortController();
     session.mediaController = controller;
@@ -250,7 +257,8 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
       void dmRelay.ingress({ event, account: socket.relayAccount?.(), signal: controller.signal,
         current: id => connected() && !makeSocket.relaySendPause?.() && socket.relayAccount?.() === id, submit: feed.submit, peerPhone: socket.relayPeerPhone,
       }).then(results => {
-        for (const result of results) if (result !== 'posted' && result !== 'duplicate' && result !== 'not-authorized') log(`DM relay ingress: ${result}.`);
+        for (const result of results) if (result === 'posted') log('DM relay ingress: posted.', { level: 'info' });
+        else if (result !== 'duplicate' && result !== 'not-authorized') log(`DM relay ingress: ${result}.`);
       }).catch(() => log('DM relay could not process an inbound event.'));
     });
     listen('messaging-history.set', messageBatch, event => capture(session, socket, channel, event, socket.isOnDemand(event) ? 'on_demand' : 'history', groups, dms));
@@ -267,6 +275,7 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
       if (!parsed.success) return invalidEvent();
       const update = parsed.data;
       if (update.connection === 'open') {
+        if (state.connection !== 'connected') log('WhatsApp connection: connected.', { level: 'info', mode });
         openedAt ??= now();
         state.connection = 'connected';
         state.disconnectReason = null;
@@ -292,7 +301,9 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
       codeRequested = true;
       state.connection = 'pairing';
       socket.requestCode(link.phone).then(code => {
-        if (active() && state.connection === 'pairing') state.pairingCode = { value: code, issuedAt: now() };
+        if (!active() || state.connection !== 'pairing') return;
+        state.pairingCode = { value: code, issuedAt: now() };
+        log('WhatsApp pairing code issued.', { level: 'info' }); // Never the code itself.
       }).catch(() => {
         if (active()) state.lastError = 'No pairing code returned. Stop this attempt and try pairing again.';
       });
@@ -408,7 +419,10 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
         await previous?.starting;
         if (previous?.socket?.registered()) {
           try { await previous.socket.logout(); }
-          catch { state.lastError = 'Remove this device in the phone’s Linked Devices to revoke it there.'; }
+          catch {
+            log('WhatsApp did not confirm the unlink. Remove the device on the phone.');
+            state.lastError = 'Remove this device in the phone’s Linked Devices to revoke it there.';
+          }
         } else {
           state.lastError = 'If the device still appears on the phone, remove it in Linked Devices.';
         }
@@ -416,6 +430,7 @@ export function makeRecorder({ makeSocket, store, log = () => {}, hosted = false
         finally {
           await makeSocket.clearAuth();
           revocationBlocked = false;
+          log('WhatsApp saved link cleared.', { level: 'info' });
         }
       } finally {
         transition = false;

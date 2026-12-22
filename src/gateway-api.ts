@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { ControlError } from './control.ts';
 import type { Logger } from './boundary.ts';
+import { StoreError } from './store.ts';
 import type { Recorder } from './recorder.ts';
 import type { RelayRegistrationControl } from './relay-registration.ts';
 import { apiPrefix, failureStatus, findOperation, operations } from './gateway-operations.ts';
@@ -13,7 +14,13 @@ const bearerToken = z.string().min(32).max(256).regex(/^[A-Za-z0-9_-]+$/);
 const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
 const digest = (value: string) => createHash('sha256').update(value).digest();
 const json = (body: unknown, status = 200, extra?: Record<string, string>) => Response.json(body, { status, headers: { ...headers, ...extra } });
-const failure = (reason: FailureReason, error: string, extra?: Record<string, string>) => json({ reason, error }, failureStatus[reason], extra);
+// Lets the request log name the failure without reading the response body.
+const failureReasons = new WeakMap<Response, FailureReason>();
+const failure = (reason: FailureReason, error: string, extra?: Record<string, string>) => {
+  const response = json({ reason, error }, failureStatus[reason], extra);
+  failureReasons.set(response, reason);
+  return response;
+};
 const notFound = () => failure('not_found', 'Not found.');
 // Parsing with the documented schema keeps undocumented fields out of responses.
 const succeed = <K extends OperationId>(id: K, body: z.input<(typeof operations)[K]['success']['schema']>) => {
@@ -99,7 +106,7 @@ export function gatewayHandler({ recorder, token, adminPage, log = () => {}, rel
   const localHosts = (port: number) => adminPage && [port, adminPage.advertisedPort]
     .flatMap(p => [`127.0.0.1:${p}`, `localhost:${p}`]);
 
-  return async (req: Request, port: number): Promise<Response> => {
+  async function handle(req: Request, port: number): Promise<Response> {
     const host = req.headers.get('host');
     const allowedHosts = localHosts(port);
     if (allowedHosts && (host === null || !allowedHosts.includes(host))) return failure('loopback_only', 'Loopback only.');
@@ -149,8 +156,21 @@ export function gatewayHandler({ recorder, token, adminPage, log = () => {}, rel
         return failure(error.reason, error.message);
       }
       // Never log the request, response, or underlying provider error.
-      log('Gateway API operation failed.');
+      log('Gateway API operation failed.', { level: 'error', operation, reason: error instanceof StoreError ? error.reason : undefined });
       return failure('operation_failed', 'Operation failed. Check gateway logs.');
     }
+  }
+
+  return async (req: Request, port: number): Promise<Response> => {
+    const started = performance.now();
+    const response = await handle(req, port);
+    // Name the operation, never the raw path or query: a caller can put anything there.
+    const operation = findOperation(req.method, new URL(req.url).pathname) ?? 'unmatched';
+    // Health checks and status polling succeed every few seconds, so keep them out of the default level.
+    const level = response.status >= 500 ? 'error' : response.ok && req.method === 'GET' ? 'debug' : 'info';
+    log('Gateway API request.', {
+      level, operation, status: response.status, reason: failureReasons.get(response), durationMs: Math.round(performance.now() - started),
+    });
+    return response;
   };
 }
