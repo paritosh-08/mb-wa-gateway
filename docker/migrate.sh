@@ -40,6 +40,7 @@ $preflight$;
 \i /migrations/20261216000400_wa_gateway_baseline.sql
 \i /migrations/20261216000500_wa_private_media.sql
 \i /migrations/20261221000100_wa_relay.sql
+\i /migrations/20261222000100_wa_message_annotations.sql
 notify pgrst, 'reload schema';
 SQL
 then
