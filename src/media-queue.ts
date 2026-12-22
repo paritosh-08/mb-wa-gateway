@@ -72,6 +72,7 @@ export async function saveMedia({ job, active, written, download, signal, store,
     await store.uploadMedia(path, row.media_mime, bytes);
     stage = 'status_write';
     await store.markMedia(row, { media_status: 'stored', media_path: path, media_size: bytes.length });
+    log('Saved a WhatsApp attachment.', { level: 'debug', kind: row.media_kind ?? undefined, bytes: bytes.length });
   } catch (error) {
     if (!active()) return;
     let reason: MediaFailureReason = stage;

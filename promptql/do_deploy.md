@@ -31,13 +31,14 @@ Do not rely on the `latest` image tag. It exists only after a stable release and
 
 ```sh
 docker run -d --name mb-wa-gateway --init --restart unless-stopped \
+  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
   --env-file /etc/mb-wa-gateway.env \
   --publish 127.0.0.1:3000:3000 \
   --mount type=volume,source=mb-wa-gateway-auth,target=/data \
   "${GATEWAY_IMAGE:?set the approved registry image by digest}"
 ```
 
-The environment file needs `API_ACCESS_TOKEN`, `SUPABASE_URL` and `SUPABASE_SECRET_KEY`. Leave `RELAY_MCP_URL` and `RELAY_DATA_ENCRYPTION_KEY` unset unless the relay was approved. If you mount a host directory instead of a volume, follow the [ownership rules](../docs/gateway-api.md#running-the-api).
+The environment file needs `API_ACCESS_TOKEN`, `SUPABASE_URL` and `SUPABASE_SECRET_KEY`. Leave `RELAY_MCP_URL` and `RELAY_DATA_ENCRYPTION_KEY` unset unless the relay was approved. `LOG_LEVEL` is optional; see [Logs](../docs/gateway-api.md#logs). If you mount a host directory instead of a volume, follow the [ownership rules](../docs/gateway-api.md#running-the-api).
 
 Never run two gateways against the same WhatsApp link, including during an upgrade.
 

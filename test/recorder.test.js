@@ -332,7 +332,7 @@ test('group metadata failures are counted without interrupting text capture', as
   const wa = fakeWhatsApp({ registered: true, listGroups: async () => { throw new Error('fixture failure'); } });
   const store = fakeStore();
   const logs = [];
-  const recorder = makeRecorder({ makeSocket: wa.makeSocket, store, log: message => logs.push(message) });
+  const recorder = makeRecorder({ makeSocket: wa.makeSocket, store, log: (message, { level = 'warn' } = {}) => { if (level === 'warn') logs.push(message); } });
   await recorder.link({ mode: 'resume', testOnly: true });
   const socket = wa.sockets[0];
   socket.emit('connection.update', { connection: 'open' });
@@ -380,4 +380,29 @@ test('records a history DM name and a later contact rename without rewriting mes
   assert.deepEqual([...store.rows.values()].map(row => row.sender_name), [null, null]);
   assert.equal(recorder.status().dmSyncFailures, 0);
   await recorder.close();
+});
+
+test('logs the link and message batches as counts, without numbers, chats, text or the pairing code', async () => {
+  const wa = fakeWhatsApp();
+  const lines = [];
+  const recorder = makeRecorder({ makeSocket: wa.makeSocket, store: fakeStore(), log: (message, fields) => lines.push([message, fields]) });
+  await recorder.link({ mode: 'code', phone: '15550123456', testOnly: true });
+  const [socket] = wa.sockets;
+  socket.emit('connection.update', { qr: 'challenge' });
+  await tick();
+  assert.equal(recorder.status().code, 'CODE1234');
+  socket.emit('connection.update', { connection: 'open' });
+  socket.emit('messaging-history.set', { messages: [msg('a'), msg('b')] });
+  socket.emit('messages.upsert', { type: 'notify', messages: [msg('c')] });
+  await recorder.drain();
+  await recorder.unlink();
+  assert.deepEqual(lines.filter(([message]) => /connection|pairing|batch|cleared/.test(message)), [
+    ['WhatsApp connection: connecting.', { level: 'info', mode: 'code' }],
+    ['WhatsApp pairing code issued.', { level: 'info' }],
+    ['WhatsApp connection: connected.', { level: 'info', mode: 'code' }],
+    ['Wrote a WhatsApp message batch.', { level: 'info', source: 'history', rows: 2 }],
+    ['Wrote a WhatsApp message batch.', { level: 'debug', source: 'live', rows: 1 }],
+    ['WhatsApp saved link cleared.', { level: 'info' }],
+  ]);
+  assert.doesNotMatch(JSON.stringify(lines), /15550123456|CODE1234|1000@|Hello|challenge/);
 });

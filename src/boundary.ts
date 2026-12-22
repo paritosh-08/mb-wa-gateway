@@ -1,6 +1,20 @@
 import { z } from 'zod';
 
-export type Logger = (message: string) => void;
+export const logLevel = z.enum(['debug', 'info', 'warn', 'error']);
+export type LogLevel = z.infer<typeof logLevel>;
+
+// The only fields a log line may carry. Labels are fixed category names: the
+// pattern has no digits or '@', so a phone number or chat ID cannot pass.
+const label = z.string().regex(/^[A-Za-z][A-Za-z_-]{0,63}$/).optional().catch(undefined);
+const count = z.number().optional().catch(undefined);
+export const logFields = z.object({
+  operation: label, reason: label, mode: label, source: label, kind: label, signal: label,
+  status: count, durationMs: count, rows: count, skipped: count, bytes: count, attempt: count, delayMs: count,
+  port: count, hosted: z.boolean().optional().catch(undefined), relay: z.boolean().optional().catch(undefined),
+});
+export type LogFields = z.infer<typeof logFields>;
+// Messages are fixed text or safe categories. Failures default to `warn`.
+export type Logger = (message: string, fields?: LogFields & { level?: LogLevel }) => void;
 
 // Protobuf 64-bit fields may be numbers or Long-like values. Keep conversion
 // here so untrusted timestamp and length fields never reach the recorder.

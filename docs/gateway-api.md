@@ -12,6 +12,21 @@ Set a different private `API_ACCESS_TOKEN` on each local or deployed instance. T
 
 To call the API from PromptQL, create a custom HTTP integration for the gateway's HTTPS origin. Enter the gateway token in the secure connection form and configure server-side injection of `Authorization: Bearer <token>`. Do not use a literal secret in a static header, URL, program argument, or bot message. The token grants access to every management route. Limit who can use the integration and require explicit approval for link, unlink, history, and pairing-code retrieval. Do not auto-approve writes via a wildcard that includes status.
 
+## Logs
+
+The gateway writes one JSON object per line to stdout, with `level`, `time` and `msg`. Read them with `docker logs`. `LOG_LEVEL` can be `debug`, `info` (the default), `warn`, `error` or `silent`.
+
+| Level | What it covers |
+| --- | --- |
+| `error` | Recording has stopped, a message batch or session state was not saved, or a request returned `5xx`. |
+| `warn` | Failures the gateway continues past, such as a reconnect attempt, a failed attachment or an unconfirmed relay send. |
+| `info` | Startup and shutdown, link changes, history batches, relay activity, and API requests that change something or are rejected. |
+| `debug` | Also successful `GET` requests (including health checks), live message batches and saved attachments. |
+
+Each API request logs its `operation`, `status`, `durationMs` and, on failure, the `reason` from the [error reference](#error-reference). Unknown routes and the browser page are logged as `unmatched` without the path. A batch's `rows` count includes replayed messages that were already stored.
+
+Log lines never contain phone numbers, chat IDs, names, message content, pairing codes or credentials. A startup error, such as a missing setting, is printed as plain text before the process exits.
+
 ## Request and response rules
 
 - All `/api/v1/` requests require `Authorization: Bearer <API_ACCESS_TOKEN>`. `/health` and the optional browser page do not.

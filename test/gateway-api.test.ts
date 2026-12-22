@@ -1,6 +1,8 @@
 import { test, expect } from 'bun:test';
 import { gatewayHandler } from '../src/gateway-api.ts';
 import type { Recorder } from '../src/recorder.ts';
+import type { Logger } from '../src/boundary.ts';
+import { StoreError } from '../src/store.ts';
 import { ControlError } from '../src/control.ts';
 
 const token = 'test_gateway_token_not_a_real_secret_01';
@@ -30,10 +32,13 @@ function fixture() {
     async unlink() { operations.push(['unlink', undefined]); },
   };
   const logs: string[] = [];
-  const api = gatewayHandler({ recorder, token, log: message => logs.push(message) });
+  const requests: Array<Parameters<Logger>[1]> = [];
+  const api = gatewayHandler({ recorder, token, log: (message, fields) => {
+    if (message === 'Gateway API request.') requests.push(fields); else logs.push(message);
+  } });
   const adminPage = { advertisedPort: 3100, html: new TextEncoder().encode('local page') };
   const local = gatewayHandler({ recorder, token, adminPage });
-  return { recorder, status, operations, logs, api, local, adminPage };
+  return { recorder, status, operations, logs, requests, api, local, adminPage };
 }
 
 type Options = { authorization?: string; host?: string; from?: string; body?: string; contentType?: string };
@@ -177,4 +182,23 @@ test('both configurations fail closed without a correctly shaped API access toke
       expect(() => gatewayHandler({ recorder, token, adminPage: page })).toThrow('API_ACCESS_TOKEN');
     }
   }
+});
+
+test('each request logs its operation, status and reason without request data', async () => {
+  const { api, requests, recorder } = fixture();
+  await api(request('/health'), 3000);
+  await api(request(statusPath), 3000);
+  await api(post(linkPath, codeLink), 3000);
+  await api(request(`/api/v1/${codeLink.phone}?token=${token}`, { authorization: bearer }), 3000);
+  recorder.older = async () => { throw new StoreError('http', 'Supabase HTTP 500'); };
+  await api(post(historyPath, { chatId: '15550123456@s.whatsapp.net' }), 3000);
+  const durationMs = expect.any(Number);
+  expect(requests).toEqual([
+    { level: 'debug', operation: 'getHealth', status: 200, reason: undefined, durationMs },
+    { level: 'info', operation: 'getStatus', status: 401, reason: 'unauthorized', durationMs },
+    { level: 'info', operation: 'linkConnection', status: 202, reason: undefined, durationMs },
+    { level: 'info', operation: 'unmatched', status: 404, reason: 'not_found', durationMs },
+    { level: 'error', operation: 'requestHistory', status: 500, reason: 'operation_failed', durationMs },
+  ]);
+  expect(JSON.stringify(requests)).not.toMatch(/15550123456|test_gateway_token/);
 });
