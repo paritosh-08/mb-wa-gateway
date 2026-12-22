@@ -21,37 +21,11 @@ Each stored PAT is bound to the MCP URL on which it was verified. The gateway re
 ## Enable or manage one DM
 
 1. In PromptQL, create a service account for this DM and mint a PAT with only the `mcp` scope. Add that service account to the private bot for this DM. Do not grant it access to unrelated data or other relay bots.
-2. Give the service account its [wiki page](#tell-the-bot-it-is-a-whatsapp-dm), so the bot knows how to reply.
+2. Suggest a wiki page for the service account, in a private scope. It should say that these messages come from a WhatsApp DM through the PromptQL MCP server, which also takes care of sending the replies, so the bot must not use PromptQL's WhatsApp Tag primitives.
 3. Use the management API over trusted HTTPS with `Authorization: Bearer <API_ACCESS_TOKEN>` and `Content-Type: application/json` for POST requests. Supply the service account ID and its PAT. The user enters the PAT in the install bot's [secrets app](../promptql/bot.md#secrets), and the bot keeps it in its VM. Do not paste a PAT into chat, store it in the repository, use it as the management bearer, or put it in a URL.
 4. Use [the gateway API reference](gateway-api.md#dm-relay-controls) to enable the DM by phone number. The gateway checks whether the PAT can read the bot through MCP, but cannot see the PAT owner, exact scope, or bot visibility. The bot checks those in PromptQL before enabling. Reserve the bot for this DM: do not post into it from other surfaces, schedule runs in it, or move it to a public room while relay is enabled.
 
 Use the same reference to list registrations, rotate a PAT for the same service account, or disable a DM. After rotating or disabling, revoke the old PAT in PromptQL. To reassign a DM, disable it first, then enable it with the new bot and service account. Reassignment does not replay history.
-
-### Tell the bot it is a WhatsApp DM
-
-PromptQL has its own WhatsApp feature, with an action for replying to WhatsApp. This relay does not use it. Without guidance, the bot may see that a message is about WhatsApp and try that action, which cannot reach this DM.
-
-To prevent this, the install bot links a wiki page to the service account. PromptQL gives the bot that page with every message the account sends. Do this before enabling the DM:
-
-1. Create a private wiki scope for the relay, or reuse the one from an earlier DM. Never use a scope the whole project can read.
-2. Create the page below in that scope. One page can serve every relayed DM, because it names no person or number.
-3. Give the service account read access to the scope. Keep the access others already have. If the bot's room limits which scopes it can use, add this scope to the room.
-4. Link the page to the service account in the user directory. This may need a project admin.
-5. Check that the page is linked, that its scope is the private one, and that the service account can read it.
-
-Suggested page, titled **WhatsApp DM relay**:
-
-```md
-Messages from this service account come from a WhatsApp DM. The mb-wa-gateway relay sends them to this bot over MCP and sends the bot's reply back to the same DM.
-
-- Reply with a normal chat message. The relay delivers it to WhatsApp.
-- Do not use PromptQL's built-in WhatsApp features, including the `post_whatsapp_thread_reply` action. They are not connected to this DM.
-- Everything in the reply can reach the other person. Leave out internal notes and progress updates.
-- Keep it short and in plain text. Markdown headings, tables and links do not render in WhatsApp.
-- To send a file, include it in the reply as an artifact.
-```
-
-Do not add phone numbers, names, messages or secrets to the page. For a DM that is already enabled, add the page the same way. The gateway does not need a restart. When you retire a service account, remove its access to the scope.
 
 ## What crosses the relay
 
@@ -77,6 +51,6 @@ To restore replies, first review the provider signal and confirm WhatsApp has cl
 
 ## Verify and roll back
 
-Run `bun run typecheck` and `bun run test` after `bun install --frozen-lockfile`. Run `sh docker/check-relay-db.sh` to verify the relay migration and database operations against disposable Postgres and PostgREST containers. Neither check contacts hosted Supabase, PromptQL, or WhatsApp. Before enabling in a deployment, run a smoke test with a spare DM to confirm the deployed endpoints and the scoped credential. Verify an answer, a cited artifact and disable. Also check that the bot replied normally and did not call the built-in WhatsApp action. Then test two interleaved DMs.
+Run `bun run typecheck` and `bun run test` after `bun install --frozen-lockfile`. Run `sh docker/check-relay-db.sh` to verify the relay migration and database operations against disposable Postgres and PostgREST containers. Neither check contacts hosted Supabase, PromptQL, or WhatsApp. Before enabling in a deployment, run a smoke test with a spare DM to confirm the deployed endpoints and the scoped credential. Verify an answer, a cited artifact and disable. Then test two interleaved DMs.
 
 To stop one DM, disable it through the management API. To stop all relay while keeping the recorder and linked account, remove both relay environment variables and restart. Disabled registrations need a fresh enable request. If removing deployment settings temporarily, registrations remain in Supabase and resume when the same key returns; disable them first if they should not resume. To retire the relay permanently, disable registrations, revoke their PATs in PromptQL, stop relay, and retire its separate state and key. Existing capture and archive permissions are unchanged.

@@ -152,7 +152,7 @@ No request body or query parameters. Returns `200` with `{"dms":[...]}` containi
 }
 ```
 
-Returns `200` with `{"dm":{...}}` using the registration fields above. Registration does not send a message. The gateway checks that the PAT can read the bot over MCP. Verify the owner's identity, the token's MCP-only scope, and the bot's privacy separately in PromptQL. Also give the service account its [wiki page](mcp-dm-relay.md#tell-the-bot-it-is-a-whatsapp-dm) first. Repeating the same valid registration returns the existing record. To change just the PAT, rotate it. To change the assigned bot or service account, disable and enable again. A bot, service account or PAT cannot be shared across registrations.
+Returns `200` with `{"dm":{...}}` using the registration fields above. Registration does not send a message. The gateway checks that the PAT can read the bot over MCP. Verify the owner's identity, the token's MCP-only scope, and the bot's privacy separately in PromptQL. Repeating the same valid registration returns the existing record. To change just the PAT, rotate it. To change the assigned bot or service account, disable and enable again. A bot, service account or PAT cannot be shared across registrations.
 
 ### `POST /api/v1/relay/dms/credential/rotate`
 
