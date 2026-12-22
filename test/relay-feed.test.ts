@@ -4,6 +4,7 @@ import { makeRelayArtifacts } from '../src/relay-artifacts.ts';
 import { configuredRelay } from '../src/relay-runtime.ts';
 import { fakeRelayDb, fixtureDb, fixtureMcpUrl, memoryRelayState } from './relay-db-fixture.ts';
 import type { McpReply } from '../src/promptql-relay-mcp.ts';
+import type { RelayPresence } from '../src/relay-progress.ts';
 const account = '+15550100200';
 const alpha = { account, peer: '+15550100201', botId: '53d9038a-a851-44bb-b2d2-aae78e7707d5', revision: '976e193b-bbfc-4eb0-8e07-7f44122082cf', enabledAt: 1 };
 const beta = { account, peer: '+15550100202', botId: '5bded0dc-258d-401b-9f82-49526e84d374', revision: 'd67554c4-65ed-4e7e-b53b-dd9c83fa7aa5', enabledAt: 1 };
@@ -15,7 +16,7 @@ async function until(predicate: () => boolean | Promise<boolean>) {
   for (let n = 0; n < 120; n++) { if (await predicate()) return; await Bun.sleep(5); }
   throw new Error('Expected relay test transition did not occur');
 }
-function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => Promise<McpReply | undefined>) {
+function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => Promise<McpReply | undefined>, presence?: RelayPresence) {
   const socket = new AbortController();
   const state = memoryRelayState();
   const claims = new Set<string>();
@@ -24,11 +25,12 @@ function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => P
   let lease = new AbortController();
   let alphaPhone = alpha.peer;
   let uncertain = false;
+  let now = 0;
   const render = makeRelayArtifacts(async (name, args) => {
     downloads.push([name, args]);
     return { called: true, result: { content: [{ type: 'text', text: 'fixture bytes' }] } };
   });
-  const open = () => makeRelayFeed({ state, bindings: () => routes, log: line => logs.push(line), async transports(route) {
+  const open = () => makeRelayFeed({ state, now: () => now, bindings: () => routes, log: line => logs.push(line), async transports(route) {
     const signal = lease.signal;
     return { signal,
       async current() { return !signal.aborted && routes.some(x => x.revision === route.revision); },
@@ -38,7 +40,7 @@ function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => P
         claims.add(key); return true;
       },
       wait: async (id, cursor, signal) => { lookups.push([id, cursor]); return wait(id, cursor, signal); }, render };
-  } })({ account, signal: socket.signal, current: () => true,
+  } })({ account, signal: socket.signal, current: () => true, presence,
     peerPhone: async address => address === alphaJid ? alphaPhone : address === betaJid ? beta.peer : undefined,
     async send(peer, phone, content, guard) {
       expect(await guard()).toBe(true);
@@ -47,7 +49,8 @@ function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => P
       return { kind: 'sent' };
     },
   });
-  return { state, open, wires, downloads, logs, lookups, socket, revoke() { routes = [beta]; }, rotate() { lease.abort(); lease = new AbortController(); },
+  return { state, open, wires, downloads, logs, lookups, socket, advance: () => { now += 5_000; },
+    revoke() { routes = [beta]; }, rotate() { lease.abort(); lease = new AbortController(); },
     misroute() { alphaPhone = beta.peer; }, uncertain() { uncertain = true; } };
 }
 
@@ -128,6 +131,81 @@ test('approval is never forwarded or granted; an uncertain send is not retried',
   expect(f.wires).toHaveLength(1);
   expect(f.logs).toEqual(['DM relay send outcome unknown.']);
   f.socket.abort();
+});
+
+test('fresh analyzing reply shows one indicator in its own DM and never holds up the answer', async () => {
+  let reply: McpReply = { status: 'analyzing', artifacts: [] };
+  const pending = Promise.withResolvers<void>();
+  const updates: string[][] = [];
+  const f = fixture(async () => reply, async (address, phase) => {
+    updates.push([address, phase]);
+    if (phase === 'composing') await pending.promise;
+  });
+  try {
+    const feed = f.open();
+    await feed.submit(alpha, alphaJid, async () => '7');
+    expect(updates).toEqual([]);
+    await feed.tick();
+    await until(() => updates.length === 1);
+    expect(updates).toEqual([[alphaJid, 'composing']]);
+    f.advance();
+    await feed.tick();
+    await until(() => f.lookups.length === 2);
+    expect(updates).toHaveLength(1);
+    reply = completed('ready');
+    f.advance();
+    await feed.tick();
+    await until(() => f.wires.length === 1);
+    expect(f.wires[0]?.[2]).toBe('ready');
+    pending.resolve();
+    await until(() => updates.length === 2);
+    expect(updates).toEqual([[alphaJid, 'composing'], [alphaJid, 'paused']]);
+  } finally { pending.resolve(); f.socket.abort(); }
+});
+
+test('approval clears the indicator without sending or restarting it after approval', async () => {
+  let reply: McpReply = { status: 'analyzing', artifacts: [] };
+  const updates: string[] = [];
+  const f = fixture(async () => reply, async (_, phase) => { updates.push(phase); });
+  try {
+    const feed = f.open();
+    await feed.submit(alpha, alphaJid, async () => '7');
+    await feed.tick();
+    await until(() => updates.length === 1);
+    reply = { status: 'waiting_approval', artifacts: [] };
+    f.advance();
+    await feed.tick();
+    await until(() => updates.length === 2);
+    expect(updates).toEqual(['composing', 'paused']);
+    expect(f.wires).toHaveLength(0);
+    reply = { status: 'analyzing', artifacts: [] };
+    f.advance();
+    await feed.tick();
+    await until(() => f.lookups.length === 3);
+    expect(updates).toHaveLength(2);
+  } finally { f.socket.abort(); }
+});
+
+test('resumed, ready, unauthorized and disconnected jobs do not show a preparation indicator', async () => {
+  for (const condition of ['resumed', 'ready', 'unmapped', 'disconnected'] as const) {
+    const updates: string[] = [];
+    const reading = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<McpReply>();
+    const f = fixture(async () => { reading.resolve(); return reply.promise; }, async (_, phase) => { updates.push(phase); });
+    try {
+      let feed = f.open();
+      await feed.submit(alpha, alphaJid, async () => '7');
+      if (condition === 'resumed') feed = f.open();
+      await feed.tick();
+      await reading.promise;
+      if (condition === 'unmapped') f.misroute();
+      if (condition === 'disconnected') f.socket.abort();
+      reply.resolve(condition === 'ready' ? completed('already ready') : { status: 'analyzing', artifacts: [] });
+      if (condition === 'ready') await until(() => f.wires.length === 1);
+      else await Bun.sleep(15);
+      expect(updates).toEqual([]);
+    } finally { f.socket.abort(); }
+  }
 });
 
 test('normal runtime defaults off; configured relay requires the installed Supabase schema', async () => {

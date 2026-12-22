@@ -90,6 +90,40 @@ test('no default relay, no hosted relay, and no forwarding on a failed database 
   assert.deepEqual(f.lines, []);
 });
 
+test('provider pause stops new DM relay asks without stopping archive writes', async () => {
+  const socket = Object.assign(new EventEmitter(), {
+    registered: () => false, connect: async () => {}, close: async () => {}, flushAuth: async () => {},
+    isOnDemand: () => false, classifyDisconnect: () => 'unknown', listGroups: async () => ({}), groupMetadata: async () => null,
+    relayAccount: () => '+15550100200', relayPeerPhone: async () => '+15550100201', relaySend: async () => {},
+  });
+  let pause = null;
+  const makeSocket = Object.assign(async () => socket, { relaySendPause: () => pause });
+  const saved = [], accepted = [];
+  const recorder = makeRecorder({ makeSocket, hosted: true, dmRelay: {
+    feed: () => ({ tick: async () => {}, submit: async () => true }),
+    async ingress({ event, account, current }) {
+      assert.equal(current(account), true);
+      accepted.push(event.messages[0].key.id);
+      return [];
+    },
+  }, store: {
+    async writeRows(rows) { saved.push(...rows.map(row => row.message_id)); return []; },
+    async listRecordedDms() { return []; }, async writeDmNames() {}, async writeGroups() {},
+  } });
+  try {
+    await recorder.link({ mode: 'code', phone: '15550123456', cloudCapture: true });
+    socket.emit('connection.update', { connection: 'open' });
+    assert.equal(recorder.status().relaySendPause, null);
+    socket.emit('messages.upsert', { type: 'notify', messages: [packet('before')] });
+    pause = 'provider_restriction';
+    socket.emit('messages.upsert', { type: 'notify', messages: [packet('after')] });
+    await recorder.drain();
+    assert.equal(recorder.status().relaySendPause, 'provider_restriction');
+    assert.deepEqual(accepted, ['before']);
+    assert.deepEqual(saved, ['before', 'after']);
+  } finally { await recorder.close(); }
+});
+
 test('disconnect while awaiting a final reply stops delivery to the old socket', async t => {
   const f = await fixture(t);
   const app = await f.start();
