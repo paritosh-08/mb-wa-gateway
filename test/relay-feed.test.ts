@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { makeRelayFeed } from '../src/relay-feed.ts';
 import { makeRelayArtifacts } from '../src/relay-artifacts.ts';
+import { whatsappText } from '../src/relay-format.ts';
 import { configuredRelay } from '../src/relay-runtime.ts';
 import { fakeRelayDb, fixtureDb, fixtureMcpUrl, memoryRelayState } from './relay-db-fixture.ts';
 import type { McpReply } from '../src/promptql-relay-mcp.ts';
@@ -18,7 +19,7 @@ async function until(predicate: () => boolean | Promise<boolean>) {
   for (let n = 0; n < 120; n++) { if (await predicate()) return; await Bun.sleep(5); }
   throw new Error('Expected relay test transition did not occur');
 }
-function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => Promise<McpReply | undefined>, presence?: RelayPresence) {
+function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => Promise<McpReply | undefined>, presence?: RelayPresence, botFiles: unknown[] = []) {
   const socket = new AbortController();
   const state = memoryRelayState();
   const claims = new Set<string>();
@@ -29,10 +30,11 @@ function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => P
   let uncertain = false;
   let hold: Promise<void> | undefined;
   let now = 0;
-  const render = makeRelayArtifacts(async (name, args) => {
+  const call: Parameters<typeof makeRelayArtifacts>[0] = async (name, args) => {
     downloads.push([name, args]);
+    if (name === 'list_promptql_thread_artifact_metadata') return { called: true, result: { content: [], structuredContent: { artifacts: botFiles } } };
     return { called: true, result: { content: [{ type: 'text', text: 'fixture bytes' }] } };
-  });
+  };
   const open = () => makeRelayFeed({ state, now: () => now, bindings: () => routes, log: line => logs.push(line), async transports(route) {
     const signal = lease.signal;
     return { signal,
@@ -42,7 +44,8 @@ function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => P
         if (claims.has(key)) return false;
         claims.add(key); return true;
       },
-      wait: async (id, cursor, signal) => { lookups.push([id, cursor]); return wait(id, cursor, signal); }, render };
+      wait: async (id, cursor, signal) => { lookups.push([id, cursor]); return wait(id, cursor, signal); },
+      render: makeRelayArtifacts(call, route.botId, line => logs.push(line)) };
   } })({ account, signal: socket.signal, current: () => true, presence,
     peerPhone: async address => address === alphaJid ? alphaPhone : address === betaJid ? beta.peer : undefined,
     async send(peer, phone, content, guard) {
@@ -83,9 +86,34 @@ test('only completed MCP replies are forwarded, by saved cursor and DM, with exa
   await restarted.tick();
   await until(async () => !await f.state.job(alpha.revision));
   expect(f.wires).toEqual([betaWire,
-    [alphaJid, alpha.peer, 'alpha answer `<artifact identifier="literal" />`  \n\n(1 attachment could not be sent.)', ['fixture bytes']]]);
-  expect(f.downloads).toEqual([['download_promptql_artifact', { artifact_id: doc, version: 0 }]]);
+    [alphaJid, alpha.peer, 'alpha answer `<artifact identifier="literal" />`\n\n(1 attachment could not be sent.)', ['fixture bytes']]]);
+  expect(f.downloads).toEqual([['list_promptql_thread_artifact_metadata', { thread_id: alpha.botId }], ['download_promptql_artifact', { artifact_id: doc, version: 0 }]]);
+  expect(f.logs).toContain('DM relay left out a reply attachment (not_found).');
   f.socket.abort();
+});
+
+test('a cited file missing from the reply is found in the bot list, and a file saved twice uses its last version', async () => {
+  const f = fixture(async () => ({ ...completed('**Graph:**\n\n<artifact type="file" identifier="graph" />\n\nDone. <artifact identifier="twice" />'),
+    artifacts: [0, 1].map(version => ({ identifier: 'twice', artifact_reference: { artifact_id: missing, version } })) }), undefined,
+  [{ identifier: null, artifact_id: missing, version: 9 }, { identifier: 'graph', artifact_id: doc, version: 2, size_bytes: 111_040 }]);
+  const feed = f.open();
+  await feed.submit(alpha, alphaJid, ask('4'));
+  await feed.tick();
+  await until(async () => !await f.state.job(alpha.revision));
+  expect(f.wires).toEqual([[alphaJid, alpha.peer, '*Graph:*\n\nDone.', ['fixture bytes', 'fixture bytes']]]);
+  expect(f.downloads).toEqual([['list_promptql_thread_artifact_metadata', { thread_id: alpha.botId }],
+    ['download_promptql_artifact', { artifact_id: doc, version: 2 }], ['download_promptql_artifact', { artifact_id: missing, version: 1 }]]);
+  f.socket.abort();
+});
+
+test('Markdown becomes WhatsApp formatting outside code', () => {
+  for (const [markdown, sent] of [
+    ['**Roots of ln(x) = tan(x)** and __more__', '*Roots of ln(x) = tan(x)* and *more*'],
+    ['## **Result**\n* item\n- ***x***', '*Result*\n* item\n- *x*'],
+    ['~~old~~ [docs](https://example.com/a) [https://example.com](https://example.com)', '~old~ docs (https://example.com/a) https://example.com'],
+    ['**run `a**b**c`**\n```\n# **raw**\n```', '*run `a**b**c`*\n```\n# **raw**\n```'],
+    ['2**3 and 4**5, a * b, snake__case__name, *kept*', '2**3 and 4**5, a * b, snake__case__name, *kept*'],
+  ] as const) expect(whatsappText(markdown)).toBe(sent);
 });
 
 test('a question asked while a reply is pending goes out at once and both get one reply', async () => {

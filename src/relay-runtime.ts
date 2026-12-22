@@ -41,7 +41,7 @@ export function configuredRelay(env: NodeJS.ProcessEnv, log: Logger, network: {
       if (!credential) return undefined;
       const { token, signal, current, claim } = credential;
       const call = callAs(token);
-      return { signal, current, claim, wait: makePromptqlMcpRead(call).wait, render: makeRelayArtifacts(call) };
+      return { signal, current, claim, wait: makePromptqlMcpRead(call).wait, render: makeRelayArtifacts(call, route.botId, log) };
     },
   });
   const ingress = makeDmRelay({ readBindings: registry.routes, log,

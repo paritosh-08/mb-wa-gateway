@@ -1,7 +1,12 @@
 import { z } from 'zod';
+import type { Logger } from './boundary.ts';
 import type { makePromptqlMcpCall } from './promptql-relay-mcp.ts';
+import { whatsappText } from './relay-format.ts';
 
-const meta = z.object({ identifier: z.string().max(128), artifact_reference: z.object({ artifact_id: z.uuid(), version: z.number().int().nonnegative() }) });
+const reference = z.object({ artifact_id: z.uuid(), version: z.number().int().nonnegative() });
+const meta = z.object({ identifier: z.string().max(128), artifact_reference: reference });
+const botFiles = z.object({ artifacts: z.array(z.unknown()).max(2048) });
+const botFile = reference.extend({ identifier: z.string().max(128) });
 const textBlock = z.object({ type: z.literal('text'), text: z.string() });
 const dataBlock = z.object({ type: z.enum(['image', 'audio']), data: z.string(), mimeType: z.string() });
 const resource = z.object({ type: z.literal('resource'), resource: z.object({ text: z.string().optional(), blob: z.string().optional(), mimeType: z.string().optional() }) });
@@ -24,13 +29,24 @@ function decode(raw: unknown, limit: number) {
   return bytes.length && bytes.length <= limit && bytes.toString('base64') === b64 ? { bytes, mime, ext } : undefined;
 }
 
-// SEPT's outbound pattern: resolve exact inline identifiers, use MCP response artifact ID/version,
-// put message text on the first document, and fail missing attachments independently.
-export function makeRelayArtifacts(call: ReturnType<typeof makePromptqlMcpCall>) {
+// Resolve exact inline identifiers to an artifact ID and version, put message text on the first
+// document, and fail missing attachments independently.
+export function makeRelayArtifacts(call: ReturnType<typeof makePromptqlMcpCall>, botId: string, log: Logger) {
+  // For a v1 bot, the reply lists only files its programs saved in that run. Files uploaded from
+  // the bot's VM, or cited again from an earlier reply, are found in the bot's own list.
+  async function listed(signal: AbortSignal) {
+    const got = await call('list_promptql_thread_artifact_metadata', { thread_id: botId }, signal);
+    const all = got.result?.isError ? undefined : botFiles.safeParse(got.result?.structuredContent).data;
+    return new Map((all?.artifacts ?? []).flatMap(raw => {
+      const file = botFile.safeParse(raw).data;
+      return file ? [[file.identifier, { artifact_id: file.artifact_id, version: file.version }] as const] : [];
+    }));
+  }
   return async (text: string, artifacts: unknown[], signal: AbortSignal): Promise<OutboundPost> => {
     const ids = new Set<string>();
     // Ignore backtick code, which PromptQL also treats as literal rather than an artifact reference.
-    const cleaned = text.replace(/(`+)[\s\S]*?\1|<artifact\b[^<>\r\n]*\/\s*>/g, (tag: string) => {
+    // A tag on its own line takes that line and the blank lines after it.
+    const cleaned = text.replace(/(`+)[\s\S]*?\1|^[ \t]*<artifact\b[^<>\r\n]*\/\s*>[ \t]*(?:\n(?:[ \t]*\n)*|$)|<artifact\b[^<>\r\n]*\/\s*>/gm, (tag: string) => {
       if (tag.startsWith('`')) return tag;
       const attributes = [...tag.matchAll(/\s+([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)];
       const identifiers = attributes.filter(([, name]) => name === 'identifier');
@@ -39,25 +55,29 @@ export function makeRelayArtifacts(call: ReturnType<typeof makePromptqlMcpCall>)
       ids.add(id);
       return '';
     });
-    if (!ids.size) return { text, files: [] };
-    const matches = artifacts.flatMap(raw => { const value = meta.safeParse(raw).data; return value ? [value] : []; });
+    if (!ids.size) return { text: whatsappText(text), files: [] };
+    // A file saved more than once in a run is listed each time. The last one is the newest.
+    const cited = new Map(artifacts.flatMap(raw => { const value = meta.safeParse(raw).data; return value ? [[value.identifier, value.artifact_reference] as const] : []; }));
+    const wanted = [...ids].slice(0, 3);
+    const fallback = wanted.every(id => cited.has(id)) || signal.aborted ? undefined : await listed(signal);
+    const skip = (reason: 'limit' | 'not_found' | 'download' | 'unsupported_or_too_large') => log(`DM relay left out a reply attachment (${reason}).`);
+    if (ids.size > wanted.length) skip('limit');
     const files: OutboundPost['files'][number][] = [];
     let left = maxBytes;
-    for (const id of [...ids].slice(0, 3)) {
-      const candidates = matches.filter(item => item.identifier === id);
-      const item = candidates[0]?.artifact_reference;
-      // A reply must cite an exact ID and version. Do not fall back to other versions.
-      if (signal.aborted || candidates.length !== 1 || !item) continue;
+    for (const id of wanted) {
+      if (signal.aborted) break;
+      const item = cited.get(id) ?? fallback?.get(id);
+      if (!item) { skip('not_found'); continue; }
       const got = await call('download_promptql_artifact', item, signal);
       const content = z.tuple([z.unknown()]).safeParse(got.result?.content);
-      if (got.result?.isError || !content.success) continue;
+      if (got.result?.isError || !content.success) { skip('download'); continue; }
       const payload = decode(content.data[0], left);
-      if (!payload) continue;
+      if (!payload) { skip('unsupported_or_too_large'); continue; }
       left -= payload.bytes.length;
       files.push({ bytes: payload.bytes, mimeType: payload.mime, fileName: `artifact-${id}.${payload.ext}` });
     }
     const missing = ids.size - files.length;
     const notice = missing ? `(${missing} ${missing === 1 ? 'attachment could' : 'attachments could'} not be sent.)` : '';
-    return { text: [cleaned.trim() ? cleaned : '', notice].filter(Boolean).join('\n\n'), files };
+    return { text: [whatsappText(cleaned).trimEnd(), notice].filter(Boolean).join('\n\n'), files };
   };
 }
