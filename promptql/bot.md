@@ -6,7 +6,7 @@ The finished install has:
 
 - a running gateway that records to the user's own Supabase project
 - a private app where the owner links their number, browses chats and manages the gateway
-- a few suggested wiki pages, visible only to the people who need them
+- suggested wiki pages that let other bots work with the gateway, visible only to the people who need them
 
 If the user asks only for a plan or review, do not change anything. The [DM relay](../docs/mcp-dm-relay.md) is separate; leave it off unless the user asks for it.
 
@@ -39,7 +39,14 @@ Suggested items, not a full list. Add or change items to fit the install:
 - [ ] Gateway connected to PromptQL
 - [ ] App ready, and only the owner can open it
 - [ ] Number linked, and recording works before and after a restart
-- [ ] Wiki pages suggested
+- [ ] Wiki pages suggested. Keep every [required topic](#suggest-wiki-pages) as its own item:
+  - [ ] The gateway
+  - [ ] Supabase schema
+  - [ ] Message annotations
+  - [ ] Attachments
+  - [ ] Gateway integration and its OpenAPI document
+  - [ ] Operations
+  - [ ] Data access
 - [ ] Handover given to the owner
 
 If the user asks for the [DM relay](../docs/mcp-dm-relay.md):
@@ -47,6 +54,7 @@ If the user asks for the [DM relay](../docs/mcp-dm-relay.md):
 - [ ] Relay migration applied and relay settings deployed
 - [ ] For each DM: private bot, service account and its wiki page ready, and the DM enabled
 - [ ] Replies, a cited artifact and disabling tested with a spare DM
+- [ ] DM relay covered in the suggested wiki pages
 
 ## Keep it private
 
@@ -86,7 +94,7 @@ Run commands, keep secrets and host the app in your own VM.
 | 3. [Connect it to PromptQL](gateway.md) | An authenticated status call works from this project. |
 | 4. [Provide the app](app.md) | The owner can use it and everyone else is refused. |
 | 5. [Link and verify](gateway.md#pair-and-verify-recording) | The owner has linked the number, and recording works before and after a restart. |
-| 6. [Suggest wiki pages](#suggest-wiki-pages) | The owner has a private proposal to review. |
+| 6. [Suggest wiki pages](#suggest-wiki-pages) | The owner has a private proposal to review that covers every required topic. |
 
 Check the actual state before each change and after any unclear result, so that a retry does not create duplicates. Do not loosen security to get past a failure. Never delete a volume, database, bucket, server or integration as automatic cleanup.
 
@@ -107,11 +115,20 @@ Keep tokens, keys, pairing codes, phone numbers and recorded messages out of cha
 
 ## Suggest wiki pages
 
-Offer a small set of pages that will help future bots, in a private scope limited to people the owner approves. Never fall back to a scope the whole project can read. Useful topics are:
+Other bots should be able to work with the gateway from the wiki alone, without this guide or this bot's history. Suggest pages in a private scope limited to people the owner approves. Never fall back to a scope the whole project can read.
 
-- **The gateway:** what it records, who owns it, and which bot, app and integration to use
-- **Operations:** how to check, reconnect, upgrade and recover it, and where secrets are kept by name
-- **Data access:** who may read messages, and the rule that related bots stay private
+The pages must cover all of these. Group them as you see fit, link them together and add anything else that helps:
+
+- **The gateway:** what it records, what it does not, who owns it, and which bot, app and integrations to use
+- **Supabase schema:** the tables, view and columns in the installed version, how they join, what the values mean, and how to query them through the **Supabase Project** integration
+- **Message annotations:** the `annotations` JSONB column on `wa_messages`, where bots can store extra structured information about a message. List the agreed keys and their meaning. Bots must keep keys they did not write and change no other column.
+- **Attachments:** how a message points to its file in the private `wa-media` bucket, what each media status means, and how to open a file through the app
+- **Gateway integration:** its exact name, what it can do, and to read `GET /api/v1/openapi.json` through it before calling any other route. Do not copy the whole document into the wiki.
+- **Operations:** how to check, reconnect, upgrade and recover the gateway, and where secrets are kept, by name only
+- **Data access:** who may read messages, how they connect with their own token, and the rule that related bots stay private
+- **DM relay, if used:** how it works, and the [service account page](../docs/mcp-dm-relay.md#enable-or-manage-one-dm)
+
+Take the facts from the running install and its release. After an upgrade, suggest updates to any page that changed.
 
 Include confirmed, lasting facts only. Leave out secrets, phone numbers, contact names and message content. Check that any page created automatically for the integration is not visible more widely than intended. The owner decides what to publish.
 
