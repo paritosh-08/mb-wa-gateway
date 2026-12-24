@@ -15,7 +15,7 @@ const posted = z.object({ status: z.literal('success'), thread_id: botId, thread
 // PromptQL uploads before it posts, so without an event ID nothing reached the bot.
 const notPosted = z.object({ status: z.literal('upload_failed'), thread_event_id: z.null().optional() });
 const timeLimitMs = 10_000;
-const uploadLimitMs = 30_000;
+const fileLimitMs = 30_000;
 
 // Continue an existing bot; the ask receipt is required before waiting for a response.
 export function makePromptqlMcpAsk(config: unknown, fetchFn: FetchLike = globalThis.fetch, log: Logger = () => {}) {
@@ -72,7 +72,7 @@ export function makePromptqlMcpCall(config: unknown, fetchFn: FetchLike = global
   const authorization = `pat ${parsed.data.token}`;
   return async (name: string, args: Record<string, unknown>, signal: AbortSignal, authorized: () => boolean | Promise<boolean> = () => true) => {
     if (signal.aborted) return { called: false };
-    const budget = name === 'get_latest_promptql_thread_response' ? 125_000 : args.files ? uploadLimitMs : timeLimitMs;
+    const budget = name === 'get_latest_promptql_thread_response' ? 125_000 : args.files || name === 'download_promptql_artifact' ? fileLimitMs : timeLimitMs;
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
     const transport = new StreamableHTTPClientTransport(url, {
       requestInit: { headers: { authorization }, redirect: 'error' },

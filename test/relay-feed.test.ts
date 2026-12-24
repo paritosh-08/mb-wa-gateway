@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { makeRelayFeed } from '../src/relay-feed.ts';
 import { makeRelayArtifacts } from '../src/relay-artifacts.ts';
 import { whatsappText } from '../src/relay-format.ts';
@@ -104,6 +105,30 @@ test('a cited file missing from the reply is found in the bot list, and a file s
   expect(f.downloads).toEqual([['list_promptql_thread_artifact_metadata', { thread_id: alpha.botId }],
     ['download_promptql_artifact', { artifact_id: doc, version: 2 }], ['download_promptql_artifact', { artifact_id: missing, version: 1 }]]);
   f.socket.abort();
+});
+
+test('files of any type are sent, up to 8 files and 10 MiB per reply', async () => {
+  const png = Buffer.from('png'), big = Buffer.alloc(6 * 1024 * 1024, 1);
+  const file = (type: 'image' | 'audio', mimeType: string, bytes = png) => ({ type, mimeType, data: bytes.toString('base64') });
+  const blob = (mimeType: string, bytes = png) => ({ type: 'resource', resource: { uri: 'artifact://fixture', mimeType, blob: bytes.toString('base64') } });
+  const render = async (cited: Record<string, unknown>) => {
+    const ids = Object.keys(cited), logs: string[] = [];
+    const id = (n: number) => `14cb096e-c719-4d23-9ac4-${String(n).padStart(12, '0')}`;
+    const post = await makeRelayArtifacts(async (_, args) => ({ called: true, result: CallToolResultSchema.parse({ content: [cited[ids[Number(String(args.artifact_id).slice(-12))] ?? '']] }) }),
+      alpha.botId, line => logs.push(line))(ids.map(name => `<artifact identifier="${name}" />`).join('\n'),
+      ids.map((identifier, n) => ({ identifier, artifact_reference: { artifact_id: id(n), version: 0 } })), new AbortController().signal);
+    return { text: post.text, files: post.files.map(x => [x.fileName, x.mimeType, x.bytes.length]), logs };
+  };
+  expect(await render({ curves: file('image', 'image/png'), anim: file('image', 'image/gif'), 'clip.mp4': blob('video/mp4'), tones: file('audio', 'audio/mpeg'),
+    notes: blob('application/pdf'), model: blob('model/stl'), 'part.stl': blob('model/stl') })).toEqual({ text: '', logs: [], files: [
+    ['artifact-curves.png', 'image/png', 3], ['artifact-anim.gif', 'image/gif', 3], ['clip.mp4', 'video/mp4', 3], ['artifact-tones.mp3', 'audio/mpeg', 3],
+    ['artifact-notes.pdf', 'application/pdf', 3], ['artifact-model.bin', 'model/stl', 3], ['part.stl', 'model/stl', 3]] });
+  const large = await render({ one: blob('video/mp4', big), two: blob('video/mp4', big), three: file('image', 'image/png') });
+  expect(large).toEqual({ text: '(1 attachment could not be sent.)', logs: ['DM relay left out a reply attachment (too_large).'],
+    files: [['artifact-one.mp4', 'video/mp4', big.length], ['artifact-three.png', 'image/png', 3]] });
+  const many = await render(Object.fromEntries(Array.from({ length: 10 }, (_, n) => [`f${n}`, file('image', 'image/png')])));
+  expect(many.files).toHaveLength(8);
+  expect(many.text).toBe('(2 attachments could not be sent.)');
 });
 
 test('Markdown becomes WhatsApp formatting outside code', () => {
