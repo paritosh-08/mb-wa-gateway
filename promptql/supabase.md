@@ -8,13 +8,9 @@ Use one personal custom integration, both for the install and for reading record
 
 1. Check whether an integration with that exact name exists and is personal. If there is none, create it for the Supabase Management API at `https://api.supabase.com`, sending the token as `Authorization: Bearer <token>`. Make it personal, not shared, so that each person connects with their own token.
 2. If the user has not connected it, ask them to do so with their project access token. They enter it in the secure connection form, never in chat. If they have no project or token yet, give them the [requirements](bot.md#required-a-dedicated-supabase-project) and wait.
-3. Find the projects the token can reach:
-   - **One project:** Use it. No need to ask.
-   - **Several projects:** Ask the user to choose one. Never guess from the name.
-   - **No projects:** Ask the user to create a project and a token for it, then reconnect.
-   - **Listing refused:** A project token may not be allowed to list projects. Ask for the project's ID, then check that the token can open it.
-
-Check that the token can also run SQL and manage API keys. If access is refused later, the token may have expired or lack permission; ask the user to reconnect with a new one. Do not switch to another Supabase connection.
+3. Use the project ref if the owner has already identified the dedicated project. Otherwise, use the project list if the token can read it. If it returns one project, check that it is dedicated to the gateway. If it returns several, ask the owner to choose; never guess from a name. If the list is empty or denied, ask only for the project ref. The owner can find it in Supabase or copy it from `https://<project-ref>.supabase.co`. A project-scoped token may not be able to list projects; that alone does not mean it is invalid or needs to be replaced.
+4. Check each operation the install actually needs against that ref, using the same integration. Start SQL with a read-only query (`SELECT 1` or the catalog). Check API-key access separately: a key list does not prove key creation. Project metadata has its own permission; a refusal there does not block SQL or key checks. Read metadata only if needed, for example to find a region not already known. Check schema writes and creation of each backend key when those steps are needed, not with a disposable write. Do not print key values from any response.
+5. If a required operation is refused, check the project ref and diagnose that operation. Ask for a new project-scoped connection only if the required access is missing or the credential is invalid or expired. If the owner has no dedicated project, give them the [project and token requirements](bot.md#required-a-dedicated-supabase-project). Do not switch integrations, broaden the token to account-wide access, or try to use a runtime key for management.
 
 ## Apply the schema
 
@@ -35,7 +31,7 @@ Save each of these in the bot's VM and never print them. See [Secrets](bot.md#se
 - **App attachments:** The integration can read messages but cannot download stored files. Create a separate backend secret key for the [app](app.md) to fetch attachments. It has more access than the app needs, so the app must keep it on its server and only read files with it.
 - **Gateway API:** Generate a unique `API_ACCESS_TOKEN` that meets the [API requirements](../docs/gateway-api.md#running-the-api). The owner needs it for the [connection form](gateway.md#connect-the-management-api), so show it to them through the secrets app.
 
-The gateway receives only `SUPABASE_URL`, its own `SUPABASE_SECRET_KEY` and `API_ACCESS_TOKEN`. Never give it account management credentials or a database connection URI.
+Of these credentials, the gateway receives only `SUPABASE_URL`, its own `SUPABASE_SECRET_KEY` and `API_ACCESS_TOKEN`. The app keeps its separate attachment key. The Supabase Management API token stays in the personal integration. Never give the gateway that token or a database connection URI.
 
 ## Read recorded data
 
