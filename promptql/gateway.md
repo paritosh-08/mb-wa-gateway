@@ -40,4 +40,4 @@ Report **installed, unpaired** until a number is linked. Report **linked and rec
 
 To retire a test, unlink it and confirm that the device is gone from the phone. Unlinking does not delete stored messages or files. Remove only the test resources the owner names, and never reuse a test link or database for production.
 
-If the user wants the [DM relay](../docs/mcp-dm-relay.md), finish these checks first, then follow that guide.
+[Hand over the recorder](bot.md#hand-over) with the checks that passed. Offer the optional test DM only after live recording and restart recovery both pass.

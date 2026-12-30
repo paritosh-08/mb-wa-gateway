@@ -8,7 +8,7 @@ The finished install has:
 - a private app where the owner links their number, browses chats and manages the gateway
 - suggested wiki pages that let other bots work with the gateway, visible only to the people who need them
 
-If the user asks only for a plan or review, do not change anything. The [DM relay](../docs/mcp-dm-relay.md) is separate; leave it off unless the user asks for it.
+If the user asks only for a plan or review, do not change anything. The [DM relay](../docs/mcp-dm-relay.md) is an optional follow-up, not part of a working recorder. Leave it off during the recording install.
 
 ## Finish the install
 
@@ -32,7 +32,7 @@ Never put secrets, phone numbers or messages in it.
 
 Suggested items, not a full list. Add or change items to fit the install:
 
-- [ ] Bot is private, and the Supabase and DigitalOcean tokens work
+- [ ] Bot is private, and the required Supabase project operations and DigitalOcean access are verified
 - [ ] Gateway version chosen, and the user approved the region, size and cost
 - [ ] Supabase schema and private bucket ready
 - [ ] Gateway running behind trusted HTTPS
@@ -49,16 +49,17 @@ Suggested items, not a full list. Add or change items to fit the install:
   - [ ] Data access
 - [ ] Handover given to the owner
 
-If the user asks for the [DM relay](../docs/mcp-dm-relay.md):
+If the owner opts into [one test DM](../docs/mcp-dm-relay.md#enable-or-manage-one-dm), track it separately:
 
-- [ ] Relay migration applied and relay settings deployed
-- [ ] For each DM: private bot, service account and its wiki page ready, and the DM enabled
-- [ ] Replies, a cited artifact and disabling tested with a spare DM
-- [ ] DM relay covered in the suggested wiki pages
+- [ ] Private bot location approved and dedicated bot ready
+- [ ] Dedicated service account, MCP-only token and private wiki proposal ready
+- [ ] Relay schema and settings verified, with no unintended registrations active
+- [ ] Test DM selected through a secure form and separately approved before enabling
+- [ ] Reply, cited artifact and disable tested with the approved spare DM, and test token revoked
 
 ## Keep it private
 
-The gateway handles personal conversations. Any bot that installs it, manages it or reads its data must be private. A bot in a private room is enough. If this bot is visible to the wider project, help the user continue in a private room before asking for tokens or a phone number.
+The gateway handles personal conversations. Any bot that installs it, manages it or reads its data must be private. A bot in a private room is enough. If this bot is visible to the wider project, help the user continue in a private location before collecting anything sensitive through the [owner-only form](#secrets). Never ask for tokens or phone numbers in chat.
 
 Everyone in the room may be able to reach what the bot can reach, so it should include only people the owner trusts with the messages.
 
@@ -81,7 +82,7 @@ The account may hold other servers. Never change anything this install did not c
 
 1. [Find the latest gateway version](do_deploy.md#run-the-gateway). Use the migrations from that Git tag and the matching image, pinned by digest.
 2. Choose a region close to the Supabase project and the [recommended server size](do_deploy.md#what-to-provision).
-3. Tell the user the region, size and monthly cost, with one CTA to start. This is the only approval the install needs.
+3. Tell the user the region, size and monthly cost, with one CTA to start the recorder install. That approval does not cover the optional DM relay.
 
 Run commands, keep secrets and host the app in your own VM.
 
@@ -135,3 +136,9 @@ Include confirmed, lasting facts only. Leave out secrets, phone numbers, contact
 ## Hand over
 
 Give the owner the app, the connection and recording state, who has access, the running cost, and anything that was not checked. Explain what keeps running and where to ask for changes.
+
+Once [live recording and restart recovery are verified](gateway.md#pair-and-verify-recording), offer the owner one optional CTA if they have not already decided about the relay:
+
+> Set up the PromptQL relay for one test WhatsApp DM?
+
+Explain that **Yes starts setup only**. Nothing is forwarded until the owner selects a specific test DM and explicitly approves enabling it. If the owner declines, defers or does not answer, leave the relay off. Hand over the recorder either way; the optional test is not a blocker.
