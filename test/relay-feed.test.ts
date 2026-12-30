@@ -5,6 +5,7 @@ import { makeRelayArtifacts } from '../src/relay-artifacts.ts';
 import { whatsappText } from '../src/relay-format.ts';
 import { configuredRelay } from '../src/relay-runtime.ts';
 import { makeRelaySendPolicy } from '../src/relay-send-policy.ts';
+import { makeRelayTyping } from '../src/relay-typing.ts';
 import { whatsappRelaySender } from '../src/whatsapp-relay-send.ts';
 import { fakeRelayDb, fixtureDb, fixtureMcpUrl, memoryRelayState } from './relay-db-fixture.ts';
 import type { McpReply } from '../src/promptql-relay-mcp.ts';
@@ -20,8 +21,8 @@ async function until(predicate: () => boolean | Promise<boolean>) {
   for (let n = 0; n < 120; n++) { if (await predicate()) return; await Bun.sleep(5); }
   throw new Error('Expected relay test transition did not occur');
 }
-function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => Promise<McpReply | undefined>, botFiles: unknown[] = [], overrideSend?: Parameters<ReturnType<typeof makeRelayFeed>>[0]['send']) {
-  const socket = new AbortController();
+function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => Promise<McpReply | undefined>, botFiles: unknown[] = [], session: Partial<Pick<Parameters<ReturnType<typeof makeRelayFeed>>[0], 'send' | 'typing'>> = {}) {
+  let socket = new AbortController();
   const state = memoryRelayState();
   const claims = new Set<string>();
   const wires: unknown[][] = [], downloads: unknown[][] = [], logs: string[] = [], lookups: string[][] = [];
@@ -49,7 +50,8 @@ function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => P
       render: makeRelayArtifacts(call, route.botId, line => logs.push(line)) };
   } })({ account, signal: socket.signal, current: () => true,
     peerPhone: async address => address === alphaJid ? alphaPhone : address === betaJid ? beta.peer : undefined,
-    send: overrideSend ?? (async (peer, phone, content, guard) => {
+    typing: session.typing,
+    send: session.send ?? (async (peer, phone, content, guard) => {
       expect(await guard()).toBe(true);
       wires.push([peer, phone, content.text, content.files.map(file => file.bytes.toString())]);
       await hold;
@@ -57,7 +59,7 @@ function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => P
       return { kind: 'sent' };
     }),
   });
-  return { state, open, wires, downloads, logs, lookups, socket, advance: () => { now += 5_000; },
+  return { state, open, wires, downloads, logs, lookups, socket, reconnect() { socket.abort(); socket = new AbortController(); }, advance: () => { now += 5_000; },
     revoke() { routes = [beta]; }, rotate() { lease.abort(); lease = new AbortController(); },
     misroute() { alphaPhone = beta.peer; }, uncertain() { uncertain = true; }, holdSend(until: Promise<void>) { hold = until; } };
 }
@@ -292,11 +294,10 @@ test('no typing while MCP is reading or waiting for approval; the ready reply ty
   const deferred = Promise.withResolvers<McpReply>();
   const events: string[] = [];
   const policy = makeRelaySendPolicy({ read: () => null, write: () => {} }, () => {});
-  const send = whatsappRelaySender(policy, async () => alpha.peer,
-    async () => { events.push('send'); return { key: { id: 'fixture' } }; }, async () => { events.push('typing'); },
-    async () => { events.push('wait'); });
+  const send = whatsappRelaySender(policy, async () => alpha.peer, async () => { events.push('send'); return { key: { id: 'fixture' } }; });
+  const typing = makeRelayTyping({ blocked: policy.blocked, show: async () => { events.push('typing'); }, wait: async () => { events.push('wait'); } });
   let reads = 0;
-  const f = fixture(async () => ++reads === 1 ? deferred.promise : completed('Ready'), [], send);
+  const f = fixture(async () => ++reads === 1 ? deferred.promise : completed('Ready'), [], { send, typing });
   try {
     const feed = f.open();
     await feed.submit(alpha, alphaJid, ask('7'));
@@ -313,6 +314,95 @@ test('no typing while MCP is reading or waiting for approval; the ready reply ty
     await until(async () => !await f.state.job(alpha.revision));
     expect(events).toEqual(['typing', 'wait', 'send']);
   } finally { f.socket.abort(); }
+});
+
+// Typing that stays open until released, one entry per call.
+function heldTyping(hold: (address: string) => boolean = () => true) {
+  const calls: { address: string; release: () => void }[] = [];
+  return { calls, async typing(address: string) {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    calls.push({ address, release: resolve });
+    if (hold(address)) await promise;
+  } };
+}
+
+test('a reply to another DM goes out while the first one is still typing', async () => {
+  const typed = heldTyping(address => address === alphaJid);
+  const sent: string[] = [];
+  let clock = 0;
+  const policy = makeRelaySendPolicy({ read: () => null, write: () => {} }, () => {}, () => clock, async ms => { clock += ms; });
+  const send = whatsappRelaySender(policy, async address => address === alphaJid ? alpha.peer : beta.peer,
+    async address => { sent.push(address); return { key: { id: 'fixture' } }; });
+  const f = fixture(async () => completed('Ready'), [], { send, typing: typed.typing });
+  try {
+    const feed = f.open();
+    await feed.submit(alpha, alphaJid, ask('7'));
+    await feed.submit(beta, betaJid, ask('8'));
+    await feed.tick();
+    await until(async () => !await f.state.job(beta.revision));
+    expect(sent).toEqual([betaJid]);
+    typed.calls.find(call => call.address === alphaJid)?.release();
+    await until(async () => !await f.state.job(alpha.revision));
+    expect(sent).toEqual([betaJid, alphaJid]);
+  } finally { f.socket.abort(); }
+});
+
+test('a link lost while typing leaves the reply unclaimed, and it is sent once after reconnecting', async () => {
+  const typed = heldTyping();
+  const f = fixture(async () => completed('Ready'), [], { typing: typed.typing });
+  const first = f.open();
+  await first.submit(alpha, alphaJid, ask('7'));
+  await first.tick();
+  await until(() => typed.calls.length === 1);
+  f.reconnect();
+  typed.calls[0]?.release();
+  await Bun.sleep(15);
+  expect(f.wires).toEqual([]);
+  expect(await f.state.job(alpha.revision)).toBeDefined();
+  const second = f.open();
+  await second.tick();
+  await until(() => typed.calls.length === 2);
+  typed.calls[1]?.release();
+  await until(async () => !await f.state.job(alpha.revision));
+  expect(f.wires).toHaveLength(1);
+  f.reconnect();
+});
+
+test('a restart while typing still sends the reply, and only once', async () => {
+  const typed = heldTyping();
+  const f = fixture(async () => completed('Ready'), [], { typing: typed.typing });
+  const stopped = f.open();
+  await stopped.submit(alpha, alphaJid, ask('7'));
+  await stopped.tick();
+  await until(() => typed.calls.length === 1);
+  // The stopped process never gets past typing. Only the saved receipt and claims carry over.
+  const restarted = f.open();
+  await restarted.tick();
+  await until(() => typed.calls.length === 2);
+  typed.calls[1]?.release();
+  await until(async () => !await f.state.job(alpha.revision));
+  expect(f.wires).toHaveLength(1);
+  // Even if both overlapped, the claim allows one send.
+  typed.calls[0]?.release();
+  await Bun.sleep(15);
+  expect(f.wires).toHaveLength(1);
+  f.socket.abort();
+});
+
+test('a registration or recipient change while typing prevents sending', async () => {
+  for (const change of ['revoke', 'misroute'] as const) {
+    const typed = heldTyping();
+    const f = fixture(async () => completed('Ready'), [], { typing: typed.typing });
+    const feed = f.open();
+    await feed.submit(alpha, alphaJid, ask('7'));
+    await feed.tick();
+    await until(() => typed.calls.length === 1);
+    f[change]();
+    typed.calls[0]?.release();
+    await Bun.sleep(15);
+    expect(f.wires).toEqual([]);
+    f.socket.abort();
+  }
 });
 
 test('normal runtime defaults off; configured relay requires the installed Supabase schema', async () => {

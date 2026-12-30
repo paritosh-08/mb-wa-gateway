@@ -7,11 +7,13 @@ import type { OutboundPost } from './relay-artifacts.ts';
 import type { McpReply } from './promptql-relay-mcp.ts';
 import type { RelayState } from './relay-state.ts';
 import { relaySendSuppression } from './relay-send-policy.ts';
+import type { RelayTyping } from './relay-typing.ts';
 
 const sent = z.object({ kind: z.literal('sent') }).strict();
 type Session = {
   account: string; signal: AbortSignal; current: () => boolean;
   peerPhone: (address: string) => Promise<string | undefined>;
+  typing?: RelayTyping;
   send: (address: string, expectedPhone: string, content: OutboundPost, authorized: () => Promise<boolean>) => Promise<unknown>;
 };
 type Transports = {
@@ -82,12 +84,19 @@ export function makeRelayFeed({ bindings, transports, log, state, now = Date.now
           const content = await selected.render(result.message ?? '', result.artifacts, signal);
           if (signal.aborted || !await validPeer(route, job.address)) return;
           if (!content.text && !content.files.length) { await state.complete(route.revision, job.eventId); return; }
+          const authorized = async () => !signal.aborted && linked(route) && await selected.current() && !signal.aborted && linked(route);
+          if (session.typing) {
+            if (!await authorized()) return;
+            // Type before the claim and outside the send slot. A claimed reply is never retried, so a link loss
+            // or restart here must leave it unclaimed, and replies to other DMs can go out meanwhile.
+            await session.typing(job.address, content.text, signal);
+            if (!await authorized() || !await validPeer(route, job.address)) return;
+          }
           const key = createHash('sha256').update(JSON.stringify(['dm-mcp-answer-v1', route.revision, job.eventId])).digest('hex');
           const claim = await selected.claim(key);
           if (claim === undefined) return;
           // This answer was already sent, for example just before a restart.
           if (!claim) { await closeAndFollow(); return; }
-          const authorized = async () => !signal.aborted && linked(route) && await selected.current() && !signal.aborted && linked(route);
           if (!await authorized() || !await validPeer(route, job.address)) return;
           try {
             const receipt = await session.send(job.address, route.peer, content, authorized);

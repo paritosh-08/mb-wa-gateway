@@ -11,9 +11,8 @@ type ProviderPause = z.infer<typeof providerRelayPause>;
 export const relaySendSuppression = z.object({ kind: z.literal('suppressed'),
   reason: z.enum(['busy', 'account_limit', 'paused', 'authorization_changed']),
 }).strict();
-export type RelaySendSuppression = z.infer<typeof relaySendSuppression>;
-type Suppression = RelaySendSuppression['reason'];
-export type RelaySendResult = { kind: 'sent' } | { kind: 'delivery-unknown' } | RelaySendSuppression;
+type Suppression = z.infer<typeof relaySendSuppression>['reason'];
+export type RelaySendResult = { kind: 'sent' } | { kind: 'delivery-unknown' } | z.infer<typeof relaySendSuppression>;
 export const suppressed = (reason: Suppression): RelaySendResult => ({ kind: 'suppressed', reason });
 
 const codes = z.union([z.literal(429), z.literal(463), z.literal('429'), z.literal('463')]);
@@ -55,8 +54,7 @@ export function relayPauseFile(authDir: string) {
 }
 
 type PauseFile = ReturnType<typeof relayPauseFile>;
-type Attempt = (authorized: () => Promise<boolean>, send: () => Promise<boolean>,
-  beforeSend?: () => Promise<RelaySendSuppression | undefined>) => Promise<RelaySendResult>;
+type Attempt = (authorized: () => Promise<boolean>, send: () => Promise<boolean>) => Promise<RelaySendResult>;
 const maxStarts = 10, windowMs = 60_000, minSpacingMs = 2_000;
 export function makeRelaySendPolicy(file: PauseFile, log: Logger, now = () => performance.now(), wait = (ms: number) => Bun.sleep(ms)) {
   let pause: z.infer<typeof relaySendPause> | null = null;
@@ -97,9 +95,10 @@ export function makeRelaySendPolicy(file: PauseFile, log: Logger, now = () => pe
     while (starts[0] !== undefined && starts[0] <= boundary) starts.shift();
     return starts.length >= maxStarts;
   };
-  const attempt: Attempt = async (authorized, send, beforeSend) => {
-    if (pause) return suppressed('paused');
-    if (full()) return suppressed('account_limit');
+  const blocked = () => pause ? 'paused' : full() ? 'account_limit' : undefined;
+  const attempt: Attempt = async (authorized, send) => {
+    const reason = blocked();
+    if (reason) return suppressed(reason);
     if (lastStart !== undefined) {
       const earliest = lastStart + minSpacingMs;
       while (!pause && now() < earliest) await wait(Math.ceil(earliest - now()));
@@ -108,13 +107,6 @@ export function makeRelaySendPolicy(file: PauseFile, log: Logger, now = () => pe
     if (pause) return suppressed('paused');
     if (!await authorized()) return suppressed('authorization_changed');
     if (pause) return suppressed('paused');
-    if (beforeSend !== undefined) {
-      const stopped = await beforeSend();
-      if (stopped) return stopped;
-      if (pause) return suppressed('paused');
-      if (!await authorized()) return suppressed('authorization_changed');
-      if (pause) return suppressed('paused');
-    }
     lastStart = now();
     starts.push(lastStart);
     try {
@@ -124,7 +116,7 @@ export function makeRelaySendPolicy(file: PauseFile, log: Logger, now = () => pe
       return { kind: 'delivery-unknown' };
     }
   };
-  return { status: () => pause, observeConnection, observeMessageUpdates, observeError,
+  return { status: () => pause, blocked, observeConnection, observeMessageUpdates, observeError,
     async sendReply(run: (send: Attempt) => Promise<RelaySendResult>): Promise<RelaySendResult> {
       if (pause) return suppressed('paused');
       // One reply at a time across the linked number. No backlog to replay after a pause.
