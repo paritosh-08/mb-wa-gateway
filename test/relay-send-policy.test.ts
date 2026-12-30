@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WAMessageStatus } from 'baileys';
 import type { AnyMessageContent } from 'baileys';
-import { relayTypingDelay } from '../src/relay-typing.ts';
 import { makeRelaySendPolicy, relayPauseFile, relayPauseMarker } from '../src/relay-send-policy.ts';
 import { whatsappRelaySender } from '../src/whatsapp-relay-send.ts';
 import { whatsappFactory } from '../src/whatsapp.ts';
@@ -23,14 +22,13 @@ function fixture() {
   let clock = 0;
   const messages: { at: number; peer: string; content: AnyMessageContent }[] = [];
   const persisted: string[] = [], logs: string[] = [];
-  const wait = async (ms: number) => { clock += ms; };
   const policy = makeRelaySendPolicy({ read: () => null, write: reason => persisted.push(reason) }, line => logs.push(line),
-    () => clock, wait);
+    () => clock, async ms => { clock += ms; });
   const mapping = async (peer: string) => peer === aliceJid ? alice : bob;
-  const sender = (send = async () => receipt, typing?: (peer: string) => Promise<void>, typingWait = wait) => whatsappRelaySender(policy, mapping, async (peer, content) => {
+  const sender = (send = async () => receipt) => whatsappRelaySender(policy, mapping, async (peer, content) => {
     messages.push({ at: clock, peer, content });
     return send();
-  }, typing, typingWait);
+  });
   return { messages, persisted, logs, policy, sender, advance: (ms: number) => { clock += ms; } };
 }
 
@@ -134,77 +132,4 @@ test('pause remains in effect if its marker cannot be written', async () => {
   expect(await policy.sendReply(async () => { throw new Error('must not send'); })).toEqual({ kind: 'suppressed', reason: 'paused' });
   expect(logs.join(' ')).toContain('Keep relay disabled at restart');
   expect(logs.join(' ')).not.toContain('private path');
-});
-
-
-test('typing starts once before the first part and waits proportionally, even if presence hangs', async () => {
-  const f = fixture();
-  const presence = Promise.withResolvers<void>();
-  const order: string[] = [];
-  const send = f.sender(async () => { order.push('send'); return receipt; }, async peer => {
-    order.push(peer);
-    await presence.promise;
-  });
-  try {
-    expect(await send(aliceJid, alice, { text: 'Reply', files: [file, file] }, allowed)).toEqual({ kind: 'sent' });
-    expect(order).toEqual([aliceJid, 'send', 'send']);
-    expect(f.messages.map(message => message.at)).toEqual([600, 2600]);
-  } finally { presence.resolve(); }
-});
-
-test('typing wait scales with reply text and caps at ten seconds', () => {
-  expect(relayTypingDelay('')).toBe(500);
-  expect(relayTypingDelay('a'.repeat(100))).toBe(2500);
-  expect(relayTypingDelay('a'.repeat(475))).toBe(10_000);
-  expect(relayTypingDelay('a'.repeat(10_000))).toBe(10_000);
-});
-
-test('a failed typing call does not suppress the waiting reply', async () => {
-  const f = fixture();
-  const send = f.sender(async () => receipt, async () => { throw new Error('private failure'); });
-  expect(await send(aliceJid, alice, text, allowed)).toEqual({ kind: 'sent' });
-  expect(f.messages.map(message => message.at)).toEqual([600]);
-});
-
-test('no typing is shown when the send limit or pause already blocks the reply', async () => {
-  const f = fixture();
-  let typing = 0;
-  const send = f.sender(async () => receipt, async () => { typing++; });
-  for (let i = 0; i < 10; i++) expect(await send(aliceJid, alice, text, allowed)).toEqual({ kind: 'sent' });
-  expect(await send(aliceJid, alice, text, allowed)).toEqual({ kind: 'suppressed', reason: 'account_limit' });
-  expect(typing).toBe(10);
-  const g = fixture();
-  g.policy.observeMessageUpdates([ack('463')]);
-  let pausedTyping = 0;
-  const paused = g.sender(async () => receipt, async () => { pausedTyping++; });
-  expect(await paused(aliceJid, alice, text, allowed)).toEqual({ kind: 'suppressed', reason: 'paused' });
-  expect(pausedTyping).toBe(0);
-});
-
-test('a registration revocation or provider pause during typing prevents sending', async () => {
-  for (const change of ['authorization', 'provider'] as const) {
-    const f = fixture();
-    let current = true, typing = 0;
-    const send = f.sender(async () => receipt, async () => { typing++; }, async ms => {
-      f.advance(ms);
-      if (change === 'authorization') current = false;
-      else f.policy.observeConnection({ reachoutTimeLock: { isActive: true } });
-    });
-    expect(await send(aliceJid, alice, text, async () => current)).toEqual({
-      kind: 'suppressed', reason: change === 'provider' ? 'paused' : 'authorization_changed',
-    });
-    expect(typing).toBe(1);
-    expect(f.messages).toEqual([]);
-  }
-});
-
-test('authorization and provider pauses still prevent presence and sends', async () => {
-  const f = fixture();
-  let typing = 0;
-  const send = f.sender(async () => receipt, async () => { typing++; });
-  expect(await send(aliceJid, alice, text, async () => false)).toEqual({ kind: 'suppressed', reason: 'authorization_changed' });
-  f.policy.observeMessageUpdates([ack('463')]);
-  expect(await send(aliceJid, alice, text, allowed)).toEqual({ kind: 'suppressed', reason: 'paused' });
-  expect(typing).toBe(0);
-  expect(f.messages).toEqual([]);
 });

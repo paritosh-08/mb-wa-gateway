@@ -10,6 +10,7 @@ import { errorMetadata } from './boundary.ts';
 import type { Logger } from './boundary.ts';
 import { phoneFromWhatsApp, relayAddress } from './relay-address.ts';
 import { makeRelaySendPolicy, relayPauseFile, relayPauseMarker } from './relay-send-policy.ts';
+import { makeRelayTyping } from './relay-typing.ts';
 import { whatsappRelaySender } from './whatsapp-relay-send.ts';
 
 export const whatsappSocketProfile = {
@@ -134,16 +135,16 @@ export function whatsappFactory(authDir: string, log: Logger = () => {}, relayEn
         try { await socket.sendMessage(target.data, { react: { text: '👀', key: { remoteJid: target.data, id, fromMe: false } } }); }
         catch (error) { relayPolicy.observeError(error); throw error; }
       }),
-      relaySend: relayPolicy && whatsappRelaySender(relayPolicy, relayPeerPhone, (peer, content) => socket.sendMessage(peer, content),
-        async peer => {
-          const target = relayAddress.safeParse(peer);
-          if (!target.success || relayPolicy.status()) return;
-          try { await socket.sendPresenceUpdate('composing', target.data); }
-          catch (error) {
-            relayPolicy.observeError(error);
-            log('DM relay typing indicator could not be shown.');
-          }
-        }),
+      relayTyping: relayPolicy && makeRelayTyping({ blocked: relayPolicy.blocked, show: async peer => {
+        const target = relayAddress.safeParse(peer);
+        if (!target.success) return;
+        try { await socket.sendPresenceUpdate('composing', target.data); }
+        catch (error) {
+          relayPolicy.observeError(error);
+          log('DM relay typing indicator could not be shown.');
+        }
+      } }),
+      relaySend: relayPolicy && whatsappRelaySender(relayPolicy, relayPeerPhone, (peer, content) => socket.sendMessage(peer, content)),
       fetchHistory: (...args) => socket.fetchMessageHistory(...args),
       downloadMedia: (message, signal) => downloadMediaMessage(message, 'stream', { options: { signal } }),
       listGroups: () => socket.groupFetchAllParticipating(),
