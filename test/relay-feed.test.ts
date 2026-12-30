@@ -4,10 +4,10 @@ import { makeRelayFeed } from '../src/relay-feed.ts';
 import { makeRelayArtifacts } from '../src/relay-artifacts.ts';
 import { whatsappText } from '../src/relay-format.ts';
 import { configuredRelay } from '../src/relay-runtime.ts';
+import { makeRelaySendPolicy } from '../src/relay-send-policy.ts';
+import { whatsappRelaySender } from '../src/whatsapp-relay-send.ts';
 import { fakeRelayDb, fixtureDb, fixtureMcpUrl, memoryRelayState } from './relay-db-fixture.ts';
 import type { McpReply } from '../src/promptql-relay-mcp.ts';
-import { relayProgress } from '../src/relay-progress.ts';
-import type { RelayPresence } from '../src/relay-progress.ts';
 const account = '+15550100200';
 const alpha = { account, peer: '+15550100201', botId: '53d9038a-a851-44bb-b2d2-aae78e7707d5', revision: '976e193b-bbfc-4eb0-8e07-7f44122082cf', enabledAt: 1 };
 const beta = { account, peer: '+15550100202', botId: '5bded0dc-258d-401b-9f82-49526e84d374', revision: 'd67554c4-65ed-4e7e-b53b-dd9c83fa7aa5', enabledAt: 1 };
@@ -20,7 +20,7 @@ async function until(predicate: () => boolean | Promise<boolean>) {
   for (let n = 0; n < 120; n++) { if (await predicate()) return; await Bun.sleep(5); }
   throw new Error('Expected relay test transition did not occur');
 }
-function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => Promise<McpReply | undefined>, presence?: RelayPresence, botFiles: unknown[] = []) {
+function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => Promise<McpReply | undefined>, botFiles: unknown[] = [], overrideSend?: Parameters<ReturnType<typeof makeRelayFeed>>[0]['send']) {
   const socket = new AbortController();
   const state = memoryRelayState();
   const claims = new Set<string>();
@@ -47,15 +47,15 @@ function fixture(wait: (botId: string, cursor: string, signal: AbortSignal) => P
       },
       wait: async (id, cursor, signal) => { lookups.push([id, cursor]); return wait(id, cursor, signal); },
       render: makeRelayArtifacts(call, route.botId, line => logs.push(line)) };
-  } })({ account, signal: socket.signal, current: () => true, presence,
+  } })({ account, signal: socket.signal, current: () => true,
     peerPhone: async address => address === alphaJid ? alphaPhone : address === betaJid ? beta.peer : undefined,
-    async send(peer, phone, content, guard) {
+    send: overrideSend ?? (async (peer, phone, content, guard) => {
       expect(await guard()).toBe(true);
       wires.push([peer, phone, content.text, content.files.map(file => file.bytes.toString())]);
       await hold;
       if (uncertain) throw new Error('unknown');
       return { kind: 'sent' };
-    },
+    }),
   });
   return { state, open, wires, downloads, logs, lookups, socket, advance: () => { now += 5_000; },
     revoke() { routes = [beta]; }, rotate() { lease.abort(); lease = new AbortController(); },
@@ -95,7 +95,7 @@ test('only completed MCP replies are forwarded, by saved cursor and DM, with exa
 
 test('a cited file missing from the reply is found in the bot list, and a file saved twice uses its last version', async () => {
   const f = fixture(async () => ({ ...completed('**Graph:**\n\n<artifact type="file" identifier="graph" />\n\nDone. <artifact identifier="twice" />'),
-    artifacts: [0, 1].map(version => ({ identifier: 'twice', artifact_reference: { artifact_id: missing, version } })) }), undefined,
+    artifacts: [0, 1].map(version => ({ identifier: 'twice', artifact_reference: { artifact_id: missing, version } })) }),
   [{ identifier: null, artifact_id: missing, version: 9 }, { identifier: 'graph', artifact_id: doc, version: 2, size_bytes: 111_040 }]);
   const feed = f.open();
   await feed.submit(alpha, alphaJid, ask('4'));
@@ -288,109 +288,31 @@ test('approval is never forwarded or granted; an uncertain send is not retried',
   f.socket.abort();
 });
 
-test('fresh analyzing reply shows one indicator in its own DM and never holds up the answer', async () => {
-  let reply: McpReply = { status: 'analyzing', artifacts: [] };
-  const pending = Promise.withResolvers<void>();
-  const updates: string[][] = [];
-  const f = fixture(async () => reply, async (address, phase) => {
-    updates.push([address, phase]);
-    if (phase === 'composing') await pending.promise;
-  });
+test('no typing while MCP is reading or waiting for approval; the ready reply types and waits first', async () => {
+  const deferred = Promise.withResolvers<McpReply>();
+  const events: string[] = [];
+  const policy = makeRelaySendPolicy({ read: () => null, write: () => {} }, () => {});
+  const send = whatsappRelaySender(policy, async () => alpha.peer,
+    async () => { events.push('send'); return { key: { id: 'fixture' } }; }, async () => { events.push('typing'); },
+    async () => { events.push('wait'); });
+  let reads = 0;
+  const f = fixture(async () => ++reads === 1 ? deferred.promise : completed('Ready'), [], send);
   try {
     const feed = f.open();
-    await feed.submit(alpha, alphaJid, async () => '7');
-    expect(updates).toEqual([]);
+    await feed.submit(alpha, alphaJid, ask('7'));
     await feed.tick();
-    await until(() => updates.length === 1);
-    expect(updates).toEqual([[alphaJid, 'composing']]);
-    f.advance();
-    await feed.tick();
-    await until(() => f.lookups.length === 2);
-    expect(updates).toHaveLength(1);
-    reply = completed('ready');
-    f.advance();
-    await feed.tick();
-    await until(() => f.wires.length === 1);
-    expect(f.wires[0]?.[2]).toBe('ready');
-    pending.resolve();
-    await until(() => updates.length === 2);
-    expect(updates).toEqual([[alphaJid, 'composing'], [alphaJid, 'paused']]);
-  } finally { pending.resolve(); f.socket.abort(); }
-});
-
-test('approval clears the indicator without sending or restarting it after approval', async () => {
-  let reply: McpReply = { status: 'analyzing', artifacts: [] };
-  const updates: string[] = [];
-  const f = fixture(async () => reply, async (_, phase) => { updates.push(phase); });
-  try {
-    const feed = f.open();
-    await feed.submit(alpha, alphaJid, async () => '7');
-    await feed.tick();
-    await until(() => updates.length === 1);
-    reply = { status: 'waiting_approval', artifacts: [] };
-    f.advance();
-    await feed.tick();
-    await until(() => updates.length === 2);
-    expect(updates).toEqual(['composing', 'paused']);
-    expect(f.wires).toHaveLength(0);
-    reply = { status: 'analyzing', artifacts: [] };
-    f.advance();
-    await feed.tick();
-    await until(() => f.lookups.length === 3);
-    expect(updates).toHaveLength(2);
-  } finally { f.socket.abort(); }
-});
-
-test('typing shows while the first read is still waiting for the reply', async () => {
-  const reply = Promise.withResolvers<McpReply>();
-  const updates: string[] = [];
-  const f = fixture(() => reply.promise, async (_, phase) => { updates.push(phase); });
-  try {
-    const feed = f.open();
-    await feed.submit(alpha, alphaJid, async () => '7');
-    await feed.tick();
-    await until(() => updates.length === 1);
-    expect(f.wires).toHaveLength(0);
-    reply.resolve(completed('ready'));
-    await until(() => f.wires.length === 1 && updates.length === 2);
-    expect(updates).toEqual(['composing', 'paused']);
-  } finally { f.socket.abort(); }
-});
-
-test('typing repeats until stopped, then clears once', async () => {
-  const updates: string[] = [];
-  const stop = relayProgress({ allowed: async () => true, update: async phase => { updates.push(phase); },
-    signal: new AbortController().signal, log: () => {}, everyMs: 5 });
-  await until(() => updates.length >= 3);
-  stop();
-  await until(() => updates.at(-1) === 'paused');
-  const count = updates.length;
-  await Bun.sleep(20);
-  expect(updates).toHaveLength(count);
-  expect(updates.filter(phase => phase === 'paused')).toHaveLength(1);
-});
-
-test('resumed jobs show no indicator; a lost link or mapping stops it without another update', async () => {
-  for (const condition of ['resumed', 'unmapped', 'disconnected'] as const) {
-    const updates: string[] = [];
-    const reading = Promise.withResolvers<void>();
-    const reply = Promise.withResolvers<McpReply>();
-    const f = fixture(async () => { reading.resolve(); return reply.promise; }, async (_, phase) => { updates.push(phase); });
-    try {
-      let feed = f.open();
-      await feed.submit(alpha, alphaJid, async () => '7');
-      if (condition === 'resumed') feed = f.open();
+    await until(() => reads === 1);
+    expect(events).toEqual([]);
+    deferred.resolve({ status: 'waiting_approval', artifacts: [] });
+    for (let n = 0; n < 120 && reads === 1; n++) {
+      f.advance();
       await feed.tick();
-      await reading.promise;
-      const shown = condition === 'resumed' ? [] : ['composing'];
-      await until(() => updates.length === shown.length);
-      if (condition === 'unmapped') f.misroute();
-      if (condition === 'disconnected') f.socket.abort();
-      reply.resolve({ status: 'analyzing', artifacts: [] });
-      await Bun.sleep(15);
-      expect(updates).toEqual(shown);
-    } finally { f.socket.abort(); }
-  }
+      if (reads === 1) await Bun.sleep(5);
+    }
+    expect(reads).toBe(2);
+    await until(async () => !await f.state.job(alpha.revision));
+    expect(events).toEqual(['typing', 'wait', 'send']);
+  } finally { f.socket.abort(); }
 });
 
 test('normal runtime defaults off; configured relay requires the installed Supabase schema', async () => {
