@@ -70,7 +70,7 @@ The user needs both of these before the install starts:
 - **A Supabase project used only for this gateway.** This keeps WhatsApp chats apart from other data. Do not install into a project that holds anything else.
 - **An access token limited to that project.** The user creates it under [Supabase access tokens](https://supabase.com/dashboard/account/tokens), with **Resource access** set to **Project**, only this project selected, and **Preset** set to **Full Access**.
 
-Then [connect Supabase](supabase.md#connect-supabase).
+Then [connect Supabase](supabase.md#connect-supabase). If the scoped token cannot list projects, use the known project ref or ask for just that ref. Check the required project operations against it. Do not stop or ask the owner to reconnect just because project listing was denied.
 
 ## Required: a DigitalOcean token
 
